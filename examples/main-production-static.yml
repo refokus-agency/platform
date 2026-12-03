@@ -1,0 +1,79 @@
+# Vercel production deploy of an allowlisted set of static folders, on push to main.
+# For repos that are not Node projects (no package.json, no lockfile), such as Brand Brains.
+# Copy to .github/workflows/main-production-static.yml in your repo.
+#
+# Only the folders listed in `folders` are uploaded; nothing else in the repository reaches
+# Vercel. Dotfiles, dot-folders and symlinks inside them are never published, and each folder's
+# own README.md is left out unless you set `exclude-readmes: false`.
+#
+# Only a folder's own top-level README.md is left out; README.txt, README.html or a README.md
+# deeper down are published. The site root `/` returns 404 unless a listed folder provides it,
+# so share links to a page path (e.g. https://<project>.vercel.app/wireframes/home.html).
+#
+# VERCEL_PROJECT_ID must be the project id (prj_..., Project Settings -> General), not its name.
+#
+# The Vercel project must meet two requirements, or every deploy (preview and production) is
+# refused before anything is uploaded. After each deploy the job also checks that the URL asks a
+# visitor for a Vercel login, and fails (no URL reported) if it does not:
+#   - Vercel Authentication protects All Deployments (Project Settings -> Deployment Protection
+#     -> Vercel Authentication -> All Deployments), so no URL, production domain included, is
+#     public.
+#   - It is NOT connected to Git: a Git-connected project also deploys the whole repository from
+#     Vercel's side on every push, bypassing the allowlist. Create it with the CLI
+#     (`vercel project add <name>`) or click Disconnect under Project Settings -> Git.
+#
+# `platform-ref` picks the platform release whose staging rules and Vercel CLI the deploy uses.
+# Keep it equal to the ref in `uses:`, and move both together when you upgrade to a new major.
+# It must be `main` or a release tag such as v2 or v2.3.0; anything else fails the run.
+#
+# Optional: add a `paths:` filter under `push:` (e.g. `paths: ['wireframes/**', 'artifacts/**']`)
+# so pushes that touch neither folder don't redeploy.
+#
+# Run this once before the first preview: pr-preview-static.yml refuses previews until the
+# Vercel project has a production deployment.
+#
+# workflow_dispatch is kept as an escape hatch — lets you re-run a production deploy from the
+# Actions tab without pushing a new commit, e.g. after changing the Vercel project settings.
+#
+# deploy-static.yml itself refuses production unless the run is on the repository's default
+# branch and not a pull request, whatever the `if:` below says. Any other event on the default
+# branch passes (a push, a manual run...), so only add triggers you want to deploy production.
+# An event whose payload lacks repository.default_branch (schedule may) is refused, fail
+# closed. If your default branch is not `main`, change both `branches:` and the `if:`.
+#
+# deploy-static.yml also serializes deploys itself (production queued per repository, previews
+# cancelled per pull request), with a group name of its own, so the `concurrency:` below
+# neither conflicts with it nor is required by it.
+#
+# The `secrets: inherit` below assumes your repo is in the refokus-agency org. Calling from
+# another organization? Swap it for an explicit secrets map: see
+# docs/secrets.md#calling-from-outside-refokus-agency.
+
+name: Deploy Production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+
+# Production deploys queue instead of cancelling each other: a run cancelled mid
+# `vercel deploy --prod` leaves Vercel to finish the deploy server-side while its GitHub
+# deployment record is marked failed. The next push still waits and then deploys the latest.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy-production:
+    # Production only ever gets main: a manual run dispatched from another branch is skipped.
+    if: github.ref == 'refs/heads/main'
+    uses: refokus-agency/platform/.github/workflows/deploy-static.yml@v2 # x-release-please-major
+    with:
+      environment: production
+      folders: wireframes artifacts
+      platform-ref: v2 # x-release-please-major
+    secrets: inherit

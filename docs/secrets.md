@@ -7,9 +7,9 @@ What secrets the reusables need, where they should live, and how to configure th
 | Secret | Used by | Expected level | Notes |
 |---|---|---|---|
 | `GITHUB_TOKEN` | all workflows | **automatic** | Built-in, generated per run. No setup needed. |
-| `VERCEL_TOKEN` | `deploy.yml` | **org** | Vercel personal or org-scoped token |
-| `VERCEL_ORG_ID` | `deploy.yml` | **org** | Same across all Refokus Vercel projects |
-| `VERCEL_PROJECT_ID` | `deploy.yml` | **repo** | Unique per Vercel project |
+| `VERCEL_TOKEN` | `deploy.yml`, `deploy-static.yml` | **org** | Vercel personal or org-scoped token |
+| `VERCEL_ORG_ID` | `deploy.yml`, `deploy-static.yml` | **org** | Same across all Refokus Vercel projects |
+| `VERCEL_PROJECT_ID` | `deploy.yml`, `deploy-static.yml` | **repo** | Unique per Vercel project. The id (`prj_...`), not the project name: `deploy-static.yml` refuses a name |
 | `RELEASE_APP_ID` | `release.yml` | **org or repo** | Optional. GitHub App ID for branch-protection bypass on `main`. Required when using `@semantic-release/git` against a branch with a "PRs required" ruleset. |
 | `RELEASE_APP_PRIVATE_KEY` | `release.yml` | **org or repo** | Optional. PEM private key paired with `RELEASE_APP_ID`. |
 | `ANTHROPIC_API_KEY` | `code-review.yml` | **org or repo** | Optional. Anthropic API key for the AI code review. Without it the review skips green — it never fails the run. See [Anthropic credentials for code review](#anthropic-credentials-for-code-review) below. |
@@ -56,6 +56,7 @@ Each reusable's `workflow_call` → `secrets:` block is the source of truth. If 
 |---|---|
 | `ci.yml` | `CHECKOUT_TOKEN` |
 | `deploy.yml` | `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, `CHECKOUT_TOKEN` |
+| `deploy-static.yml` | `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` |
 | `release.yml` | `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` |
 | `code-review.yml` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` |
 
@@ -90,6 +91,22 @@ jobs:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
       CHECKOUT_TOKEN: ${{ secrets.CHECKOUT_TOKEN }}   # only with `submodules: true`
+```
+
+`deploy-static.yml`:
+
+```yaml
+jobs:
+  deploy:
+    uses: refokus-agency/platform/.github/workflows/deploy-static.yml@v2
+    with:
+      environment: preview   # or production
+      folders: wireframes artifacts
+      platform-ref: v2
+    secrets:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 ```
 
 `release.yml`:
@@ -254,6 +271,8 @@ A Vercel token with access to deploy the project.
 5. Scope: if possible, scope to the Refokus team/org. Otherwise it's a personal token.
 6. Copy and save as `VERCEL_TOKEN` in org secrets.
 
+**Anyone with write access to a caller repository can read this token.** A pull request opened from a branch of the same repository runs the caller workflow with the repository's secrets, `secrets: inherit` included, and the workflow file it runs comes from that branch: a collaborator with write access can change it to print or send the token. This is unchanged from `deploy.yml`, and it applies to `deploy-static.yml` the same way (fork pull requests and Dependabot get no secrets, which is why the example callers skip them). So scope the token as narrowly as Vercel allows: a token limited to the Refokus team, not a personal token with access to every scope, with an expiry, and rotated when someone with write access leaves. For the Brand Brains, where the repository content is confidential, keep write access to the people who already may read everything the token can deploy.
+
 ### `VERCEL_ORG_ID`
 
 The ID of the Vercel team/org. Same value for every Refokus Vercel project.
@@ -270,7 +289,7 @@ Unique per Vercel project. Configured **per repo**.
 2. `cat .vercel/project.json` — the `projectId` field.
 3. Go to the repo's Actions secrets and add it as `VERCEL_PROJECT_ID`.
 
-You can also find the project ID in the Vercel dashboard: Project → Settings → General → "Project ID".
+You can also find the project ID in the Vercel dashboard: Project → Settings → General → "Project ID". It starts with `prj_`. Store the id, never the project name: `deploy-static.yml` refuses anything that is not `prj_` followed by letters and digits.
 
 ## Release bypass with a GitHub App
 

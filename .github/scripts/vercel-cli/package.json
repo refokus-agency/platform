@@ -1,0 +1,8 @@
+{
+  "name": "deploy-static-vercel-cli",
+  "private": true,
+  "description": "The Vercel CLI of deploy-static.yml, installed with npm ci --ignore-scripts from the lockfile next to this file. See docs/architecture.md#reusable-workflow-deploy-staticyml.",
+  "dependencies": {
+    "vercel": "65.7.0"
+  }
+}

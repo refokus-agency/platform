@@ -33,3 +33,15 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 14
+
+  # The Vercel CLI of deploy-static.yml, installed with `npm ci --ignore-scripts` from this
+  # lockfile in a step with no secrets. Same cooldown as above. A bump PR still needs a review of
+  # the CLI's release notes: `deploy --prebuilt` decides what leaves the runner. The
+  # `Vercel CLI lockfile` workflow (vercel-cli.yml) installs the bump and checks the flags the
+  # workflow uses still exist.
+  - package-ecosystem: "npm"
+    directory: "/.github/scripts/vercel-cli"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 14
