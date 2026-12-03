@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Releases on or after `v1.1.0` are managed by [release-please](https://github.com/googleapis/release-please-action) — the changelog below those entries is generated from conventional commits. The pre-`v1.1.0` history is preserved manually.
 
+## [2.2.0](https://github.com/refokus-agency/platform/compare/v2.1.0...v2.2.0) (2026-12-03)
+
+
+### Features
+
+* add deploy-static reusable for allowlisted static Vercel deploys ([#152](https://github.com/refokus-agency/platform/issues/152)) ([6f8d63f](https://github.com/refokus-agency/platform/commit/6f8d63f4e6f861525eb10ac4712e4cb33e095f0f))
+
 ## [2.1.0](https://github.com/refokus-agency/platform/compare/v2.0.0...v2.1.0) (2026-11-26)
 
 
