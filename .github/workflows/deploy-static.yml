@@ -395,9 +395,12 @@ jobs:
           #   unconfirmed:   no answer, 403 (Firewall rules can return it on a public deployment),
           #                  429, 5xx or anything else. Retried; still unconfirmed after the last
           #                  try fails the job too, with its own message.
+          # A 404 is retried once first: a fresh *.vercel.app alias can briefly 404 before it
+          # propagates. A second 404 is NOT protected.
           # Every failure leaves no url output, so no PR comment, and the deployment is recorded
           # as failed.
           tries=3
+          seen_404=0
           for try in $(seq 1 "$tries"); do
             probe=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' "$url/") || probe="000 "
             status=${probe%% *}
@@ -411,7 +414,16 @@ jobs:
                   verdict=unprotected
                 fi
                 ;;
-              2[0-9][0-9]|404) verdict=unprotected ;;
+              2[0-9][0-9]) verdict=unprotected ;;
+              404)
+                verdict=unprotected
+                if [ "$seen_404" -eq 0 ] && [ "$try" -lt "$tries" ]; then
+                  seen_404=1
+                  echo "Protection check $try/$tries: HTTP 404 (the alias may not have propagated yet), retrying in 5 s."
+                  sleep 5
+                  continue
+                fi
+                ;;
               *) verdict=unconfirmed ;;
             esac
             [ "$verdict" = unconfirmed ] || break

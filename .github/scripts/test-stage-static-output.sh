@@ -974,7 +974,7 @@ case_deploy_protection_probe() {
       [ "$(probe_tries)" -eq 1 ]; check "$env, probe $case_: one try" $?
     done
     # Not protected: no retry, the delete-it message.
-    for case_ in "200|" "204|" "404|" "302|https://brand-brain-abc123.vercel.app/wireframes/" "302|https://evil.example/vercel.com/sso-api" "302|https://vercel.com.evil.example/sso-api" "302|http://vercel.com/sso-api" "302|"; do
+    for case_ in "200|" "204|" "302|https://brand-brain-abc123.vercel.app/wireframes/" "302|https://evil.example/vercel.com/sso-api" "302|https://vercel.com.evil.example/sso-api" "302|http://vercel.com/sso-api" "302|"; do
       code=${case_%%|*} loc=${case_#*|}
       probe_run "$env" "$code" "$loc"
       expect_rc 1
@@ -999,6 +999,16 @@ case_deploy_protection_probe() {
     probe_run "$env" "503 fail 401"
     expect_rc 0
     [ "$(probe_tries)" -eq 3 ]; check "$env: retried until the login wall answered" $?
+    # A 404 gets one retry (a fresh alias may not have propagated): 404 then 401 passes, two
+    # 404s are NOT protected.
+    probe_run "$env" "404 401"
+    expect_rc 0
+    [ "$(probe_tries)" -eq 2 ]; check "$env: 404 retried once, then the login wall" $?
+    probe_run "$env" "404 404"
+    expect_rc 1
+    says "is LIVE and NOT protected: a visitor without a Vercel login got HTTP 404"
+    [ "$(probe_tries)" -eq 2 ]; check "$env: two 404s are not protected after 2 tries (got $(probe_tries))" $?
+    [ "$(tr '\n' ' ' <"$SLEEP_LOG")" = "5 " ]; check "$env: 5 s before the 404 retry" $?
     probe_run "$env" "429 200"
     expect_rc 1
     says "is LIVE and NOT protected: a visitor without a Vercel login got HTTP 200"

@@ -190,7 +190,7 @@ A related message, `Production refused: the <event> event does not say which bra
 ::error::https://<deployment>.vercel.app is LIVE and NOT protected: a visitor without a Vercel login got HTTP 200, not a login wall. ...
 ```
 
-**Cause:** after the deploy, the job requests the URL with no token and no redirects followed. A login wall answers `401` or redirects to `https://vercel.com/sso-api…` or `https://vercel.com/login…`. This time the site itself answered (a `2xx`, a `404`, or a redirect somewhere else), so the content is public even though the project check passed: protection changed between the check and the deploy, or a bypass applies to this URL. The job wrote no `url` and no PR comment, and marked the GitHub deployment failed.
+**Cause:** after the deploy, the job requests the URL with no token and no redirects followed. A login wall answers `401` or redirects to `https://vercel.com/sso-api…` or `https://vercel.com/login…`. This time the site itself answered (a `2xx`, a redirect somewhere else, or a `404` twice, 5 s apart: one `404` is retried because a fresh alias can briefly answer it), so the content is public even though the project check passed: protection changed between the check and the deploy, or a bypass applies to this URL. The job wrote no `url` and no PR comment, and marked the GitHub deployment failed.
 
 **Fix, now:** delete the deployment: Vercel dashboard → project → **Deployments** → that deployment → **Delete**. For production, also roll the production domain back to a protected deployment, or delete it too. Then check **Settings** → **Deployment Protection**: Vercel Authentication on **All Deployments**, and no protection bypass you did not set up. Re-run the job only after that.
 
