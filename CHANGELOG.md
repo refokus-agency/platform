@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Releases on or after `v1.1.0` are managed by [release-please](https://github.com/googleapis/release-please-action) — the changelog below those entries is generated from conventional commits. The pre-`v1.1.0` history is preserved manually.
 
+## [2.3.0](https://github.com/refokus-agency/platform/compare/v2.2.0...v2.3.0) (2026-12-03)
+
+
+### Features
+
+* **deploy-static:** end green when a new repository has nothing to publish yet ([#160](https://github.com/refokus-agency/platform/issues/160)) ([032625c](https://github.com/refokus-agency/platform/commit/032625c941052b97b890a09f2d3d5069dcdb4632))
+
 ## [2.2.0](https://github.com/refokus-agency/platform/compare/v2.1.0...v2.2.0) (2026-12-03)
 
 
