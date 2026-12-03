@@ -151,10 +151,30 @@ The same step says `could not check for a READY production deployment (Vercel AP
 
 **Fix:**
 
-- **No READY production deployment yet:** run the production caller once. With `main-production-static.yml`, that's Actions → Deploy Production → Run workflow on `main`. Then re-run the preview.
+- **No READY production deployment yet:** run the production caller once. With `main-production-static.yml`, that's Actions → Deploy Production → Run workflow on `main`. Then re-run the preview. If the listed folders have no files to publish yet, the production run ends green with "Nothing to publish yet" instead: merge the first content to the default branch, which deploys production, and previews work from then on.
 - **HTTP 401 or 403:** `VERCEL_TOKEN` can't read the project's deployments, or `VERCEL_ORG_ID` is not the team that owns it. **404:** `VERCEL_PROJECT_ID` or `VERCEL_ORG_ID` is wrong. **000 or 5xx:** Vercel was unreachable. Re-run the job.
 
 A related error comes after the deploy: `<url> was deployed as a preview but Vercel reports target 'production'`. The pre-check passed, but Vercel still made the deployment production, so it is live on the production domain. The job fails so this doesn't go unnoticed. Redeploy production from the default branch, or roll back in the Vercel dashboard. `Could not confirm that <url> is a preview` means the read-back itself failed. Check the deployment's target in the Vercel dashboard.
+
+## Static deploy ends green with "Nothing to publish yet"
+
+**Symptoms:** a `deploy-static.yml` preview or production run passes, but deploys nothing, with this notice at `Check the Vercel project` and the same line in the step summary:
+
+```text
+::notice::Nothing to publish yet: the listed folders have no files to publish and the Vercel project has no production deployment, so nothing was deployed. The first content merged to the default branch will deploy production.
+```
+
+**Cause:** every file in the listed folders is excluded (usually each folder holds only its own `README.md`) or the folders are empty, and the Vercel project has never been deployed to production. That is a new repository with no content yet, not an error. No GitHub deployment is recorded, the workflow has no `url` output and no PR comment is posted.
+
+**Fix:** nothing to fix. Merge the first page to one of the listed folders on the default branch: that push deploys production, and previews work from then on. If you expected content to be published, check the `Stage allowlisted folders` log, which lists every excluded path with its reason.
+
+## Static deploy fails: "No files to publish"
+
+**Symptoms:** `Check the Vercel project` fails with `::error::No files to publish: every file in the listed folders is excluded ... and the Vercel project already has a READY production deployment.`, or with `Deploy refused: the listed folders have no files to publish, and the job could not check for a READY production deployment (Vercel API HTTP <code>)`. With a `platform-ref` older than this check, `Stage allowlisted folders` fails with `No files to publish in: <folders>` instead.
+
+**Cause:** the listed folders have nothing to publish, and the project is already live (or the job could not confirm that it is not). Deploying an empty output would replace the live site with nothing, so the job refuses. A folder renamed or emptied by mistake, or `folders` listing the wrong ones, is the usual cause.
+
+**Fix:** check the `Stage allowlisted folders` log for what was excluded, and fix the content or `folders`. On an API error: **401 or 403**, `VERCEL_TOKEN` can't read the project's deployments; **000 or 5xx**, Vercel was unreachable, re-run the job.
 
 ## Static production refused: "this run was triggered by pull_request"
 

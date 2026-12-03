@@ -386,7 +386,8 @@ case_control_chars() {
     says "1 path(s) contain a control character. Nothing was staged."
     never_says "published:"
     never_says "excluded ("
-    ! printf '%s' "$ERR" | grep -qF "${name%%[[:cntrl:]]*}"$'\n'; check "name not printed raw: $(printf '%q' "$name")" $?
+    # A substring test, not grep -F: a pattern with a newline is several patterns to grep.
+    [[ "$ERR" != *"$name"* ]]; rc=$?; check "name not printed raw: $(printf '%q' "$name")" "$rc"
     expect_untouched_output
     no_leftovers
   done
@@ -460,6 +461,38 @@ case_empty_output() {
   stage --keep-readmes . .vercel/output wireframes
   expect_rc 0
   expect_staged wireframes/README.md
+}
+
+# --allow-empty: zero files stage a valid, empty output and exit 0, for the workflow to decide.
+# Every other rule still fails the run, and content still publishes as without the flag.
+case_allow_empty() {
+  put "wireframes/README.md" doc
+  put "artifacts/.gitkeep" ""
+  put ".vercel/output/stale.html" stale
+  stage --allow-empty . .vercel/output wireframes artifacts
+  expect_rc 0
+  expect_valid_output
+  expect_staged
+  says "excluded (readme): wireframes/README.md"
+  says "Staged 0 file(s) from: wireframes artifacts."
+  never_says "::error::"
+  # Both flags, in either order.
+  stage --keep-readmes --allow-empty . .vercel/output wireframes
+  expect_rc 0
+  expect_staged wireframes/README.md
+  stage --allow-empty --keep-readmes . .vercel/output wireframes
+  expect_rc 0
+  expect_staged wireframes/README.md
+  # A missing folder still fails, and leaves the output as it was.
+  put ".vercel/output/sentinel" keep
+  stage --allow-empty . .vercel/output wireframes artefacts
+  expect_rc 1
+  says "::error::'artefacts' is not a folder"
+  expect_untouched_output
+  # Without the flag, zero files is still an error (see case_empty_output).
+  stage . .vercel/output artifacts
+  expect_rc 1
+  says "::error::No files to publish in: artifacts."
 }
 
 # Deleted or renamed files must disappear on the next deploy.
@@ -630,6 +663,20 @@ case_summary() {
   printf '%s\n' "$summary" | grep -qxF '  - `wireframes`'; check "wireframes listed (got: $summary)" $?
   printf '%s\n' "$summary" | grep -qxF '  - `artifacts`'; check "artifacts listed (got: $summary)" $?
   printf '%s\n' "$summary" | grep -qxF '### Vercel production deploy (static)'; check "heading names the environment" $?
+  printf '%s\n' "$summary" | grep -qxF -- '- URL: https://site.vercel.app'; check "URL listed (got: $summary)" $?
+  ! printf '%s\n' "$summary" | grep -qF 'Nothing to publish'; check "no nothing-to-publish line on a deploy" $?
+  # Nothing to publish yet: a line saying so, and no URL.
+  export NOTHING_TO_PUBLISH=true DEPLOY_URL=''
+  : >"$T/summary"
+  run_step
+  expect_rc 0
+  summary=$(cat "$GITHUB_STEP_SUMMARY")
+  printf '%s\n' "$summary" | grep -qF 'Nothing to publish yet:'; check "nothing-to-publish line (got: $summary)" $?
+  printf '%s\n' "$summary" | grep -qF 'The first content merged to the default branch will deploy production.'
+  check "says what deploys production (got: $summary)" $?
+  ! printf '%s\n' "$summary" | grep -qF -- '- URL:'; check "no URL line (got: $summary)" $?
+  printf '%s\n' "$summary" | grep -qxF -- '- Folders:'; check "folders not called published (got: $summary)" $?
+  unset NOTHING_TO_PUBLISH
 }
 
 check_env() { # ENVIRONMENT FOLDERS PLATFORM_REF, then the secret names that are set
@@ -766,7 +813,7 @@ case_stage_step() {
   run_step
   expect_rc 0
   expect_staged artifacts/x.html wireframes/home.html
-  [ "$OUTPUTS" = "dir=$RUNNER_TEMP/deploy-static" ]; check "dir output (got: $OUTPUTS)" $?
+  [ "$OUTPUTS" = "dir=$RUNNER_TEMP/deploy-static"$'\n'"files=2" ]; check "dir and files outputs (got: $OUTPUTS)" $?
   [ ! -e "$REPO/.vercel/output" ]; check "no output left in the checkout" $?
   [ "$(ls -A "$RUNNER_TEMP/deploy-static")" = .vercel ] && [ "$(ls -A "$RUNNER_TEMP/deploy-static/.vercel")" = output ]
   check "the deploy directory holds only .vercel/output" $?
@@ -806,6 +853,51 @@ case_stage_step() {
   says "::error::'artefacts' is not a folder"
 }
 
+# Zero files: the step succeeds with files=0 and an empty output, and the project check decides.
+case_stage_step_empty() {
+  mkdir -p "$REPO/.platform/.github/scripts"
+  cp "$SCRIPT" "$REPO/.platform/.github/scripts/"
+  put "wireframes/README.md" doc
+  put "artifacts/README.md" doc
+  step_script "Stage allowlisted folders"
+  export FOLDERS="wireframes artifacts" EXCLUDE_READMES=true PLATFORM_REF=main RUNNER_TEMP="$T/runner"
+  mkdir -p "$RUNNER_TEMP"
+  OUT="$RUNNER_TEMP/deploy-static/.vercel/output"
+  run_step
+  expect_rc 0
+  expect_valid_output
+  expect_staged
+  [ "$OUTPUTS" = "dir=$RUNNER_TEMP/deploy-static"$'\n'"files=0" ]; check "files=0 output (got: $OUTPUTS)" $?
+  # A renamed folder still fails the step.
+  export FOLDERS="wireframes artefacts"
+  run_step
+  expect_rc 1
+  says "::error::'artefacts' is not a folder"
+}
+
+# A platform-ref whose script predates --allow-empty is not given the flag: it refuses zero files
+# itself, as it always did.
+case_stage_step_script_without_allow_empty() {
+  mkdir -p "$REPO/.platform/.github/scripts"
+  cat >"$REPO/.platform/.github/scripts/stage-static-output.sh" <<'STUB'
+# Mentions --allow-empty in a comment only, like a script without the option: the flag is not passed.
+#   --allow-empty) is not a case label here either.
+printf '%s\n' "$*" >"$ARGS_LOG"
+mkdir -p .vercel/output/static/wireframes
+printf '{"version":3}\n' >.vercel/output/config.json
+printf x >.vercel/output/static/wireframes/a.html
+STUB
+  step_script "Stage allowlisted folders"
+  export FOLDERS=wireframes EXCLUDE_READMES=false PLATFORM_REF=v2.2.0 RUNNER_TEMP="$T/runner" ARGS_LOG="$T/args"
+  mkdir -p "$RUNNER_TEMP"
+  run_step
+  expect_rc 0
+  [ "$(cat "$ARGS_LOG")" = "--keep-readmes . .vercel/output wireframes" ]
+  rc=$?
+  check "no --allow-empty for an old script (got: $(cat "$ARGS_LOG"))" "$rc"
+  printf '%s\n' "$OUTPUTS" | grep -qxF "files=1"; check "files=1 (got: $OUTPUTS)" $?
+}
+
 case_stage_step_old_platform_ref() {
   step_script "Stage allowlisted folders"
   export FOLDERS=wireframes EXCLUDE_READMES=true PLATFORM_REF=v2.1.0 RUNNER_TEMP="$T/runner"
@@ -819,8 +911,9 @@ case_stage_step_old_platform_ref() {
 deploy_env() {
   export ENVIRONMENT=$1 VERCEL_TOKEN=tok VERCEL_ORG_ID=team_abc VERCEL_PROJECT_ID=prj_123
   export DEPLOY_DIR="$T/runner/deploy-static"
-  mkdir -p "$DEPLOY_DIR/.vercel/output/static"
+  mkdir -p "$DEPLOY_DIR/.vercel/output/static/wireframes"
   printf '{"version":3}\n' >"$DEPLOY_DIR/.vercel/output/config.json"
+  printf 'home' >"$DEPLOY_DIR/.vercel/output/static/wireframes/home.html"
   put "vercel.json" '{"outputDirectory":"."}'
   put ".vercel/project.json" '{"projectId":"prj_other","orgId":"team_other"}'
   put ".vercelignore" ""
@@ -852,7 +945,8 @@ case_deploy_preview() {
   local rc=$?
   check "read back brand-brain-abc123.vercel.app (got: $(cat "$CURL_LOG"))" "$rc"
   [ "$(cat "$CURL_NOAUTH_LOG")" = "https://brand-brain-abc123.vercel.app/" ]
-  check "probed the URL without a token (got: $(cat "$CURL_NOAUTH_LOG"))" $?
+  rc=$?
+  check "probed the URL without a token (got: $(cat "$CURL_NOAUTH_LOG"))" "$rc"
   says "Protected: an unauthenticated request got HTTP 302 -> https://vercel.com/sso-api?"
   token_kept_out_of_argv
   ! grep -qw -- 'tok' "$VERCEL_LOG"; check "token not on the vercel command line (got: $calls)" $?
@@ -991,8 +1085,8 @@ case_deploy_protection_probe() {
       says "Check it in Vercel before deleting it"
       never_says "LIVE and NOT protected"
       [ -z "$OUTPUTS" ]; check "$env, probe $code: no url output (got: $OUTPUTS)" $?
-      [ "$(probe_tries)" -eq 3 ]; check "$env, probe $code: three tries (got $(probe_tries))" $?
-      [ "$(tr '\n' ' ' <"$SLEEP_LOG")" = "5 5 " ]; check "$env, probe $code: 5 s between tries (got: $(cat "$SLEEP_LOG"))" $?
+      [ "$(probe_tries)" -eq 3 ]; rc=$?; check "$env, probe $code: three tries (got $(probe_tries))" "$rc"
+      [ "$(tr '\n' ' ' <"$SLEEP_LOG")" = "5 5 " ]; rc=$?; check "$env, probe $code: 5 s between tries (got: $(cat "$SLEEP_LOG"))" "$rc"
     done
     says "still got no answer"
     # Unconfirmed, then an answer: the answer decides.
@@ -1007,7 +1101,7 @@ case_deploy_protection_probe() {
     probe_run "$env" "404 404"
     expect_rc 1
     says "is LIVE and NOT protected: a visitor without a Vercel login got HTTP 404"
-    [ "$(probe_tries)" -eq 2 ]; check "$env: two 404s are not protected after 2 tries (got $(probe_tries))" $?
+    [ "$(probe_tries)" -eq 2 ]; rc=$?; check "$env: two 404s are not protected after 2 tries (got $(probe_tries))" "$rc"
     [ "$(tr '\n' ' ' <"$SLEEP_LOG")" = "5 " ]; check "$env: 5 s before the 404 retry" $?
     probe_run "$env" "429 200"
     expect_rc 1
@@ -1032,7 +1126,19 @@ case_deploy_dir_guard() {
   run_step
   expect_rc 1
   says "holds more than .vercel/output"
+  # An empty output (staged with --allow-empty) is never uploaded, whatever the earlier steps did.
+  local env
+  for env in preview production; do
+    rm -rf "$T/runner"
+    deploy_env "$env"
+    rm -rf "$DEPLOY_DIR/.vercel/output/static/wireframes"
+    run_step
+    expect_rc 1
+    says "::error::The staged output has no files; refusing to deploy an empty site."
+    [ -z "$OUTPUTS" ]; check "$env: no url output (got: $OUTPUTS)" $?
+  done
   [ ! -s "$VERCEL_LOG" ]; check "the CLI never ran" $?
+  expect_curl_calls 0
 }
 
 # The CLI gets the token from the step's env, never from argv.
@@ -1154,8 +1260,10 @@ case_precheck_production() {
   stub_curl
   export LIST_BODY='{"deployments":[]}'
   precheck_env production
+  export FILES=3
   run_step
   expect_rc 0
+  [ -z "$OUTPUTS" ]; check "no nothing-to-publish output with files (got: $OUTPUTS)" $?
   expect_curl_calls 1
   grep -qxF "https://api.vercel.com/v9/projects/prj_123?teamId=team_abc" "$CURL_LOG"
   local rc=$?
@@ -1165,15 +1273,149 @@ case_precheck_production() {
 
 case_precheck_no_production() {
   step_script "$PROJECT_STEP"
-  stub_curl
-  export LIST_BODY='{"deployments":[],"pagination":{"count":0}}'
   precheck_env
-  run_step
-  expect_rc 1
-  says "::error::Preview refused: the Vercel project has no READY production deployment."
-  says "Vercel makes a project's first deployment production"
-  says "Deploy production once from the default branch"
-  token_kept_out_of_argv
+  local files
+  # Unset (a platform-ref without the count), non-zero and unreadable counts take the normal path.
+  for files in "" 3 x 00; do
+    stub_curl
+    export LIST_BODY='{"deployments":[],"pagination":{"count":0}}' FILES=$files
+    run_step
+    expect_rc 1
+    says "::error::Preview refused: the Vercel project has no READY production deployment."
+    says "Vercel makes a project's first deployment production"
+    says "Deploy production once from the default branch"
+    never_says "Nothing to publish"
+    token_kept_out_of_argv
+  done
+}
+
+NOTICE="::notice::Nothing to publish yet: the listed folders have no files to publish and the Vercel project has no production deployment, so nothing was deployed. The first content merged to the default branch will deploy production."
+
+# Zero files and no production deployment yet (a new repository): green, with a notice and the
+# nothing-to-publish output that skips the GitHub deployment, the deploy and the PR comment.
+case_empty_no_production() {
+  step_script "$PROJECT_STEP"
+  local env rc
+  for env in production preview; do
+    stub_curl
+    export LIST_BODY='{"deployments":[],"pagination":{"count":0}}'
+    precheck_env "$env"
+    export FILES=0
+    run_step
+    expect_rc 0
+    says "$NOTICE"
+    never_says "::error::"
+    [ "$OUTPUTS" = "nothing-to-publish=true" ]; check "$env: nothing-to-publish output (got: $OUTPUTS)" $?
+    expect_curl_calls 2
+    grep -qxF "https://api.vercel.com/v7/deployments?projectId=prj_123&teamId=team_abc&target=production&state=READY&limit=1" "$CURL_LOG"
+    rc=$?
+    check "$env: asked for READY production deployments (got: $(tr '\n' ' ' <"$CURL_LOG"))" "$rc"
+    token_kept_out_of_argv
+  done
+}
+
+# Zero files when production is live: an empty deploy would replace it, so the job fails, preview
+# and production alike, as it did before --allow-empty.
+case_empty_with_production() {
+  step_script "$PROJECT_STEP"
+  local env
+  for env in production preview; do
+    stub_curl
+    precheck_env "$env"
+    export FILES=0
+    run_step
+    expect_rc 1
+    says "::error::No files to publish: every file in the listed folders is excluded"
+    says "already has a READY production deployment"
+    never_says "::notice::"
+    [ -z "$OUTPUTS" ]; check "$env: no nothing-to-publish output (got: $OUTPUTS)" $?
+  done
+}
+
+# Zero files, and the production list can't be read: unknown is not safe, so the job fails.
+case_empty_list_error() {
+  step_script "$PROJECT_STEP"
+  local env code
+  for env in production preview; do
+    for code in 401 403 500 fail; do
+      stub_curl
+      precheck_env "$env"
+      export FILES=0 LIST_CODE=$code
+      run_step
+      expect_rc 1
+      says "::error::Deploy refused: the listed folders have no files to publish, and the job could not check for a READY production deployment (Vercel API HTTP"
+      [ -z "$OUTPUTS" ]; check "$env/$code: no nothing-to-publish output (got: $OUTPUTS)" $?
+    done
+    local body
+    for body in '<html>oops</html>' '{}' 'null' '{"error":{}}' '{"deployments":"abc"}' '{"deployments":null}'; do
+      stub_curl
+      precheck_env "$env"
+      export FILES=0 LIST_BODY=$body
+      run_step
+      expect_rc 1
+      says "could not read the Vercel API's list of production deployments"
+      never_says "::notice::"
+      [ -z "$OUTPUTS" ]; check "$env/$body: no nothing-to-publish output (got: $OUTPUTS)" $?
+    done
+  done
+}
+
+# Zero files never skips the project check: an unprotected, Git-connected or unreadable project
+# fails before the production list is even asked for.
+case_empty_project_check_fails() {
+  step_script "$PROJECT_STEP"
+  local env body
+  for env in production preview; do
+    for body in '{"id":"prj_123","ssoProtection":null,"link":null}' \
+      '{"id":"prj_123","ssoProtection":{"deploymentType":"all"},"link":{"type":"github"}}' '{}'; do
+      stub_curl
+      export PROJECT_BODY=$body LIST_BODY='{"deployments":[]}'
+      precheck_env "$env"
+      export FILES=0
+      run_step
+      expect_rc 1
+      says "::error::Deploy refused:"
+      never_says "::notice::"
+      [ -z "$OUTPUTS" ]; check "$env: no nothing-to-publish output (got: $OUTPUTS)" $?
+      expect_curl_calls 1
+    done
+    stub_curl
+    export PROJECT_CODE=500 LIST_BODY='{"deployments":[]}'
+    precheck_env "$env"
+    export FILES=0
+    run_step
+    expect_rc 1
+    says "could not read the Vercel project's settings (Vercel API HTTP 500)"
+    expect_curl_calls 1
+  done
+}
+
+# What nothing-to-publish skips, and what it can't: the input checks, staging and the project
+# check have no `if:`, so they always run first; the GitHub deployment and the deploy are
+# skipped; the PR comment and the finish step depend on those. Only the project check sets it.
+case_empty_wiring() {
+  local step want
+  want="\${{ steps.project.outputs.nothing-to-publish != 'true' }}"
+  for step in "Start GitHub deployment" "Vercel deploy"; do
+    [ "$(yq ".jobs.deploy.steps[] | select(.name == \"$step\") | .if" "$WF")" = "$want" ]
+    check "'$step' is skipped when there is nothing to publish" $?
+  done
+  for step in "Check inputs and Vercel secrets" "Checkout caller repo" "Checkout platform repo (for its scripts)" \
+    "Install the Vercel CLI" "Stage allowlisted folders" "$PROJECT_STEP"; do
+    [ "$(yq ".jobs.deploy.steps[] | select(.name == \"$step\") | has(\"if\")" "$WF")" = false ]
+    check "'$step' always runs" $?
+  done
+  [ "$(yq ".jobs.deploy.steps[] | select(.name == \"$PROJECT_STEP\") | .id" "$WF")" = project ]
+  check "project check has id project" $?
+  [ "$(yq ".jobs.deploy.steps[] | select(.name == \"$PROJECT_STEP\") | .env.FILES" "$WF")" = '${{ steps.stage.outputs.files }}' ]
+  check "project check reads the staged file count" $?
+  yq '.jobs.deploy.steps[] | select(.name == "Comment deploy URL on PR") | .if' "$WF" | grep -qF "steps.deploy.outcome == 'success'"
+  check "PR comment only after a successful deploy" $?
+  yq '.jobs.deploy.steps[] | select(.name == "Finish GitHub deployment") | .if' "$WF" | grep -qF "steps.gh-deployment.outputs.deployment-id != ''"
+  check "finish only when a deployment was started" $?
+  [ "$(yq '.jobs.deploy.outputs.url' "$WF")" = '${{ steps.deploy.outputs.url }}' ]; check "url comes from the deploy step only" $?
+  [ "$(yq '.jobs.deploy.steps[] | .run // ""' "$WF" | grep -c 'nothing-to-publish=true')" -eq 1 ]
+  check "only one step sets nothing-to-publish" $?
 }
 
 # Any answer other than a readable 200 refuses the preview: unknown is not safe.
@@ -1190,11 +1432,15 @@ case_precheck_api_error() {
     token_kept_out_of_argv
   done
   says "(Vercel API HTTP 000)"
-  stub_curl
-  export LIST_BODY='<html>oops</html>'
-  run_step
-  expect_rc 1
-  says "could not read the Vercel API's list of production deployments"
+  # A 200 whose body has no deployments array is unreadable, not "no production deployment".
+  local body
+  for body in '<html>oops</html>' '{}' 'null' '{"error":{}}' '{"deployments":"abc"}' '{"deployments":null}'; do
+    stub_curl
+    export LIST_BODY=$body
+    run_step
+    expect_rc 1
+    says "could not read the Vercel API's list of production deployments"
+  done
 }
 
 # Vercel Authentication must cover every deployment, production domain included, for preview
@@ -1440,7 +1686,8 @@ ALL=(allowlist any_folders dotfiles symlinks symlinked_folder readmes keep_readm
   out_dir_is_root out_dir_outside_repo usage no_inline_expressions only_prebuilt_deploy contract
   summary check_ok check_production_guard check_project_id check_platform_ref check_missing_secrets
   check_bad_inputs
-  stage_step stage_step_old_platform_ref control_chars
+  stage_step stage_step_empty stage_step_script_without_allow_empty stage_step_old_platform_ref
+  control_chars allow_empty
   deploy_preview deploy_preview_personal_scope deploy_preview_became_production
   deploy_preview_readback_error deploy_production deploy_production_readback
   deploy_protection_probe deploy_dir_guard deploy_token_from_env deploy_bad_url concurrency
@@ -1448,6 +1695,7 @@ ALL=(allowlist any_folders dotfiles symlinks symlinked_folder readmes keep_readm
   precheck_has_production precheck_personal_scope precheck_production precheck_no_production
   precheck_api_error project_not_all_deployments project_sso_off project_git_connected
   project_link_absent project_api_error precheck_bad_ids precheck_wiring
+  empty_no_production empty_with_production empty_list_error empty_project_check_fails empty_wiring
   install_step install_step_old_platform_ref install_step_no_secrets cli_lockfile)
 [ $# -gt 0 ] && ALL=("$@")
 
