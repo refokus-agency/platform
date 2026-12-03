@@ -225,7 +225,8 @@ jobs:
           flags=()
           if [ "$EXCLUDE_READMES" != "true" ]; then flags+=(--keep-readmes); fi
           # A platform-ref older than --allow-empty (v2.2.0) refuses zero files itself, as before.
-          if grep -qF -- '--allow-empty' "$script"; then flags+=(--allow-empty); fi
+          # Matches the option parser's case label, not any mention of the flag (a comment).
+          if grep -qE '^[[:space:]]*--allow-empty\)' "$script"; then flags+=(--allow-empty); fi
           bash "$script" ${flags[@]+"${flags[@]}"} . .vercel/output "${folders[@]}"
           dir="$RUNNER_TEMP/deploy-static"
           rm -rf "$dir"
@@ -313,7 +314,9 @@ jobs:
               why="could not check for a READY production deployment (Vercel API HTTP $code)."
               return 1
             fi
-            count=$(jq -r '.deployments | length' "$body" 2>/dev/null) || count=""
+            # Only an array counts: `.deployments | length` is a number for {}, null or a string
+            # too, which would read an error body as "no production deployment".
+            count=$(jq -r 'if (.deployments | type) == "array" then (.deployments | length) else "x" end' "$body" 2>/dev/null) || count=""
             if ! [[ "$count" =~ ^[0-9]+$ ]]; then
               why="could not read the Vercel API's list of production deployments."
               return 1

@@ -386,7 +386,8 @@ case_control_chars() {
     says "1 path(s) contain a control character. Nothing was staged."
     never_says "published:"
     never_says "excluded ("
-    ! printf '%s' "$ERR" | grep -qF "${name%%[[:cntrl:]]*}"$'\n'; check "name not printed raw: $(printf '%q' "$name")" $?
+    # A substring test, not grep -F: a pattern with a newline is several patterns to grep.
+    [[ "$ERR" != *"$name"* ]]; rc=$?; check "name not printed raw: $(printf '%q' "$name")" "$rc"
     expect_untouched_output
     no_leftovers
   done
@@ -879,6 +880,8 @@ case_stage_step_empty() {
 case_stage_step_script_without_allow_empty() {
   mkdir -p "$REPO/.platform/.github/scripts"
   cat >"$REPO/.platform/.github/scripts/stage-static-output.sh" <<'STUB'
+# Mentions --allow-empty in a comment only, like a script without the option: the flag is not passed.
+#   --allow-empty) is not a case label here either.
 printf '%s\n' "$*" >"$ARGS_LOG"
 mkdir -p .vercel/output/static/wireframes
 printf '{"version":3}\n' >.vercel/output/config.json
@@ -890,7 +893,8 @@ STUB
   run_step
   expect_rc 0
   [ "$(cat "$ARGS_LOG")" = "--keep-readmes . .vercel/output wireframes" ]
-  check "no --allow-empty for an old script (got: $(cat "$ARGS_LOG"))" $?
+  rc=$?
+  check "no --allow-empty for an old script (got: $(cat "$ARGS_LOG"))" "$rc"
   printf '%s\n' "$OUTPUTS" | grep -qxF "files=1"; check "files=1 (got: $OUTPUTS)" $?
 }
 
@@ -941,7 +945,8 @@ case_deploy_preview() {
   local rc=$?
   check "read back brand-brain-abc123.vercel.app (got: $(cat "$CURL_LOG"))" "$rc"
   [ "$(cat "$CURL_NOAUTH_LOG")" = "https://brand-brain-abc123.vercel.app/" ]
-  check "probed the URL without a token (got: $(cat "$CURL_NOAUTH_LOG"))" $?
+  rc=$?
+  check "probed the URL without a token (got: $(cat "$CURL_NOAUTH_LOG"))" "$rc"
   says "Protected: an unauthenticated request got HTTP 302 -> https://vercel.com/sso-api?"
   token_kept_out_of_argv
   ! grep -qw -- 'tok' "$VERCEL_LOG"; check "token not on the vercel command line (got: $calls)" $?
@@ -1080,8 +1085,8 @@ case_deploy_protection_probe() {
       says "Check it in Vercel before deleting it"
       never_says "LIVE and NOT protected"
       [ -z "$OUTPUTS" ]; check "$env, probe $code: no url output (got: $OUTPUTS)" $?
-      [ "$(probe_tries)" -eq 3 ]; check "$env, probe $code: three tries (got $(probe_tries))" $?
-      [ "$(tr '\n' ' ' <"$SLEEP_LOG")" = "5 5 " ]; check "$env, probe $code: 5 s between tries (got: $(cat "$SLEEP_LOG"))" $?
+      [ "$(probe_tries)" -eq 3 ]; rc=$?; check "$env, probe $code: three tries (got $(probe_tries))" "$rc"
+      [ "$(tr '\n' ' ' <"$SLEEP_LOG")" = "5 5 " ]; rc=$?; check "$env, probe $code: 5 s between tries (got: $(cat "$SLEEP_LOG"))" "$rc"
     done
     says "still got no answer"
     # Unconfirmed, then an answer: the answer decides.
@@ -1096,7 +1101,7 @@ case_deploy_protection_probe() {
     probe_run "$env" "404 404"
     expect_rc 1
     says "is LIVE and NOT protected: a visitor without a Vercel login got HTTP 404"
-    [ "$(probe_tries)" -eq 2 ]; check "$env: two 404s are not protected after 2 tries (got $(probe_tries))" $?
+    [ "$(probe_tries)" -eq 2 ]; rc=$?; check "$env: two 404s are not protected after 2 tries (got $(probe_tries))" "$rc"
     [ "$(tr '\n' ' ' <"$SLEEP_LOG")" = "5 " ]; check "$env: 5 s before the 404 retry" $?
     probe_run "$env" "429 200"
     expect_rc 1
@@ -1341,13 +1346,17 @@ case_empty_list_error() {
       says "::error::Deploy refused: the listed folders have no files to publish, and the job could not check for a READY production deployment (Vercel API HTTP"
       [ -z "$OUTPUTS" ]; check "$env/$code: no nothing-to-publish output (got: $OUTPUTS)" $?
     done
-    stub_curl
-    precheck_env "$env"
-    export FILES=0 LIST_BODY='<html>oops</html>'
-    run_step
-    expect_rc 1
-    says "could not read the Vercel API's list of production deployments"
-    [ -z "$OUTPUTS" ]; check "$env/unreadable: no nothing-to-publish output (got: $OUTPUTS)" $?
+    local body
+    for body in '<html>oops</html>' '{}' 'null' '{"error":{}}' '{"deployments":"abc"}' '{"deployments":null}'; do
+      stub_curl
+      precheck_env "$env"
+      export FILES=0 LIST_BODY=$body
+      run_step
+      expect_rc 1
+      says "could not read the Vercel API's list of production deployments"
+      never_says "::notice::"
+      [ -z "$OUTPUTS" ]; check "$env/$body: no nothing-to-publish output (got: $OUTPUTS)" $?
+    done
   done
 }
 
@@ -1423,11 +1432,15 @@ case_precheck_api_error() {
     token_kept_out_of_argv
   done
   says "(Vercel API HTTP 000)"
-  stub_curl
-  export LIST_BODY='<html>oops</html>'
-  run_step
-  expect_rc 1
-  says "could not read the Vercel API's list of production deployments"
+  # A 200 whose body has no deployments array is unreadable, not "no production deployment".
+  local body
+  for body in '<html>oops</html>' '{}' 'null' '{"error":{}}' '{"deployments":"abc"}' '{"deployments":null}'; do
+    stub_curl
+    export LIST_BODY=$body
+    run_step
+    expect_rc 1
+    says "could not read the Vercel API's list of production deployments"
+  done
 }
 
 # Vercel Authentication must cover every deployment, production domain included, for preview
