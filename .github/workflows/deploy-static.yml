@@ -32,6 +32,15 @@ on:
         required: false
         type: boolean
         default: true
+      concurrency-key:
+        description: |
+          Extra text for this job's concurrency group, for a repository that deploys the same
+          `folders` to two Vercel projects from two callers. The group already includes the
+          repository, the environment (and, for previews, the pull request) and `folders`, so
+          callers with different folders never share a group. Default '' (none needed).
+        required: false
+        type: string
+        default: ''
       platform-ref:
         description: |
           Ref of the platform repo to checkout for its scripts (stage-static-output.sh,
@@ -70,8 +79,11 @@ jobs:
     # never cancelled mid-upload (a cancelled `vercel deploy --prod` still finishes on Vercel's
     # side). GitHub keeps one pending run per group, so a newer push replaces a queued older one.
     # Previews: one per pull request (or ref), and a newer push cancels the older run.
+    # The group also holds `folders` (as JSON: one line, newlines escaped) and `concurrency-key`,
+    # so two deploy-static callers in one repository (other folders, or another project via
+    # concurrency-key) never cancel or drop each other's runs.
     concurrency:
-      group: refokus-platform-deploy-static-${{ github.repository }}-${{ inputs.environment == 'production' && 'production' || format('preview-{0}', github.event.pull_request.number || github.ref) }}
+      group: refokus-platform-deploy-static-${{ github.repository }}-${{ inputs.environment == 'production' && 'production' || format('preview-{0}', github.event.pull_request.number || github.ref) }}-${{ toJSON(inputs.folders) }}-${{ inputs.concurrency-key }}
       cancel-in-progress: ${{ inputs.environment != 'production' }}
     outputs:
       url: ${{ steps.deploy.outputs.url }}
@@ -99,12 +111,17 @@ jobs:
           if [ "$ENVIRONMENT" = production ]; then
             case "$EVENT_NAME" in
               pull_request|pull_request_target)
-                echo "::error::Production refused: this run was triggered by $EVENT_NAME. Production only deploys runs on the default branch ('${DEFAULT_BRANCH:-unknown}') that are not pull requests, such as a push or a manual run."
+                echo "::error::Production refused: this run was triggered by $EVENT_NAME. Production only deploys runs on the default branch ('${DEFAULT_BRANCH:-unknown}') that are not pull requests, such as a push to it or a manual run on it."
                 failed=1
                 ;;
               *)
-                if [ -z "$DEFAULT_BRANCH" ] || [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
-                  echo "::error::Production refused: this run is on '$REF', not the default branch ('${DEFAULT_BRANCH:-unknown}'). Production only deploys runs on the default branch that are not pull requests, such as a push or a manual run."
+                # Fail closed: an event whose payload does not carry repository.default_branch
+                # (some, such as schedule, may not) cannot prove it is on the default branch.
+                if [ -z "$DEFAULT_BRANCH" ]; then
+                  echo "::error::Production refused: the $EVENT_NAME event does not say which branch is the default one (no repository.default_branch in its payload), so this run cannot be confirmed to be on it. Deploy production from a push to the default branch or a manual run on it."
+                  failed=1
+                elif [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+                  echo "::error::Production refused: this run is on '$REF', not the default branch ('$DEFAULT_BRANCH'). Production only deploys runs on the default branch that are not pull requests, such as a push to it or a manual run on it."
                   failed=1
                 fi
                 ;;
@@ -372,27 +389,52 @@ jobs:
 
           # The project check required Vercel Authentication on all deployments; confirm this
           # deployment actually refuses a visitor. No token, no bypass header and no redirects
-          # followed: 401/403, or a redirect to Vercel's login, is protected. Anything else,
-          # a 200 above all, means the content is public right now.
-          probe=$(curl -sS --retry 2 --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' "$url/") || probe="000 "
-          status=${probe%% *}
-          location=${probe#* }
-          protected=0
-          case "$status" in
-            401|403) protected=1 ;;
-            3[0-9][0-9])
-              if [[ "$location" =~ ^https://vercel\.com/(sso-api|login)([/?#]|$) ]]; then protected=1; fi
+          # followed. Three outcomes:
+          #   protected:     401, or a 3xx to Vercel's login (https://vercel.com/sso-api|login...).
+          #   NOT protected: 2xx, 404 or any other 3xx: the site answered a visitor itself.
+          #   unconfirmed:   no answer, 403 (Firewall rules can return it on a public deployment),
+          #                  429, 5xx or anything else. Retried; still unconfirmed after the last
+          #                  try fails the job too, with its own message.
+          # Every failure leaves no url output, so no PR comment, and the deployment is recorded
+          # as failed.
+          tries=3
+          for try in $(seq 1 "$tries"); do
+            probe=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' "$url/") || probe="000 "
+            status=${probe%% *}
+            location=${probe#* }
+            case "$status" in
+              401) verdict=protected ;;
+              3[0-9][0-9])
+                if [[ "$location" =~ ^https://vercel\.com/(sso-api|login)([/?#]|$) ]]; then
+                  verdict=protected
+                else
+                  verdict=unprotected
+                fi
+                ;;
+              2[0-9][0-9]|404) verdict=unprotected ;;
+              *) verdict=unconfirmed ;;
+            esac
+            [ "$verdict" = unconfirmed ] || break
+            if [ "$try" -lt "$tries" ]; then
+              echo "Protection check $try/$tries: HTTP $status, retrying in 5 s."
+              sleep 5
+            fi
+          done
+          seen="HTTP $status${location:+ (redirect to $location)}"
+          [ "$status" != 000 ] || seen="no answer"
+          case "$verdict" in
+            protected)
+              echo "Protected: an unauthenticated request got HTTP $status${location:+ -> $location}."
+              ;;
+            unprotected)
+              echo "::error::$url is LIVE and NOT protected: a visitor without a Vercel login got $seen, not a login wall. Anyone with the URL may be able to read it. Delete this deployment now in the Vercel dashboard (project -> Deployments -> this deployment -> Delete; for production, also roll the production domain back), then set Settings -> Deployment Protection -> Vercel Authentication to All Deployments before re-running."
+              exit 1
+              ;;
+            *)
+              echo "::error::Could not confirm that $url is protected: after $tries tries a visitor without a Vercel login still got $seen. The deployment is LIVE. Check it in Vercel before deleting it: open it in a private browser window; if it shows content without a Vercel login, delete it (project -> Deployments -> this deployment -> Delete) and set Vercel Authentication to All Deployments; if it asks for a Vercel login, it is protected and you can re-run this job."
+              exit 1
               ;;
           esac
-          if [ "$status" = 000 ]; then
-            echo "::error::Could not reach $url without a login to confirm it is protected. Treat it as LIVE and possibly NOT protected: open it in a private browser window; if it shows content without a Vercel login, delete the deployment in the Vercel dashboard (project -> Deployments -> this deployment -> Delete) and set Vercel Authentication to All Deployments."
-            exit 1
-          fi
-          if [ "$protected" -ne 1 ]; then
-            echo "::error::$url is LIVE and NOT protected: a visitor without a Vercel login got HTTP $status${location:+ (redirect to $location)}, not a login wall. Anyone with the URL may be able to read it. Delete this deployment now in the Vercel dashboard (project -> Deployments -> this deployment -> Delete; for production, also roll the production domain back), then set Settings -> Deployment Protection -> Vercel Authentication to All Deployments before re-running."
-            exit 1
-          fi
-          echo "Protected: an unauthenticated request got HTTP $status${location:+ -> $location}."
 
           echo "url=$url" >>"$GITHUB_OUTPUT"
           echo "Deployed to: $url"
@@ -435,7 +477,7 @@ jobs:
               marker,
               `**Vercel ${env} deploy:** ${process.env.DEPLOY_URL}`,
               '',
-              `Deployed from \`${process.env.HEAD_SHA}\`. If the Vercel project has Deployment Protection, opening it may require a Vercel login.`,
+              `Deployed from \`${process.env.HEAD_SHA}\`. Opening it requires a Vercel login.`,
             ].join('\n');
 
             const comments = await github.paginate(github.rest.issues.listComments, {

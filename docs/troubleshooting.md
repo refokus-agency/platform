@@ -168,7 +168,9 @@ A related error comes after the deploy: `<url> was deployed as a preview but Ver
 
 **Symptoms:** `Check inputs and Vercel secrets` fails with `Production refused: this run is on 'refs/heads/<branch>', not the default branch ('main')`.
 
-**Cause:** production only deploys runs on the repository's default branch. Any event there passes (a push, a manual run, `schedule`, `workflow_run`, `repository_dispatch`...) except a pull request. This run was on another branch or a tag, or the repository's default branch is not the one the caller triggers on.
+**Cause:** production only deploys runs on the repository's default branch, such as a push to it or a manual run on it, never a pull request. This run was on another branch or a tag, or the repository's default branch is not the one the caller triggers on.
+
+A related message, `Production refused: the <event> event does not say which branch is the default one`, means the event's payload has no `repository.default_branch` (some events, such as `schedule`, may not), so the run cannot be confirmed to be on it and production is refused, fail closed. Trigger production with a push to the default branch or a manual run instead.
 
 **Fix:** run the production caller on the default branch (Actions → Run workflow → pick the default branch). If the repository's default branch is not `main`, change `branches:` and the `if:` in `main-production-static.yml` to it.
 
@@ -188,11 +190,17 @@ A related error comes after the deploy: `<url> was deployed as a preview but Ver
 ::error::https://<deployment>.vercel.app is LIVE and NOT protected: a visitor without a Vercel login got HTTP 200, not a login wall. ...
 ```
 
-or with `Could not reach https://<deployment>.vercel.app without a login to confirm it is protected.`
+**Cause:** after the deploy, the job requests the URL with no token and no redirects followed. A login wall answers `401` or redirects to `https://vercel.com/sso-api…` or `https://vercel.com/login…`. This time the site itself answered (a `2xx`, a `404`, or a redirect somewhere else), so the content is public even though the project check passed: protection changed between the check and the deploy, or a bypass applies to this URL. The job wrote no `url` and no PR comment, and marked the GitHub deployment failed.
 
-**Cause:** after the deploy, the job requests the URL with no token and no redirects followed, and expects `401`/`403` or a redirect to `https://vercel.com/sso-api…` or `https://vercel.com/login…`. Something else came back, so the content may be public even though the project check passed: protection changed between the check and the deploy, a bypass applies to this URL, or Vercel answered differently from what the check expects. The job wrote no `url` and no PR comment, and marked the GitHub deployment failed.
+**Fix, now:** delete the deployment: Vercel dashboard → project → **Deployments** → that deployment → **Delete**. For production, also roll the production domain back to a protected deployment, or delete it too. Then check **Settings** → **Deployment Protection**: Vercel Authentication on **All Deployments**, and no protection bypass you did not set up. Re-run the job only after that.
 
-**Fix, now:** open the URL in a private browser window. If it shows content without a login, delete the deployment: Vercel dashboard → project → **Deployments** → that deployment → **Delete**. For production, also roll the production domain back to a protected deployment, or delete it too. Then check **Settings** → **Deployment Protection**: Vercel Authentication on **All Deployments**, and no protection bypass you did not set up. Re-run the job only after that.
+## Static deploy fails: "Could not confirm that <url> is protected"
+
+**Symptoms:** `Vercel deploy` fails after the upload with `Could not confirm that https://<deployment>.vercel.app is protected: after 3 tries a visitor without a Vercel login still got HTTP <code>` (or `no answer`), after `Protection check 1/3 ... retrying in 5 s.` lines.
+
+**Cause:** three requests 5 s apart got an answer that proves nothing either way: no answer, `403`, `429` or a `5xx`. A `403` is not taken as protected because Vercel Firewall rules can send it for a public deployment. The deployment is live. The job wrote no `url` and no PR comment, and marked the GitHub deployment failed.
+
+**Fix:** check it in Vercel before deleting anything. Open the URL in a private browser window. If it asks for a Vercel login, it is protected: re-run the job. If it shows content, delete the deployment (project → **Deployments** → that deployment → **Delete**) and set Vercel Authentication to **All Deployments**. If you have Firewall rules that block unknown visitors, that is the likely source of a `403`; the check still needs a `401` or the login redirect.
 
 ## Static production fails: "was deployed with --prod but Vercel reports target"
 

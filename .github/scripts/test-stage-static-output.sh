@@ -118,7 +118,8 @@ EOF
 #   /v9/projects/     -> $PROJECT_CODE / $PROJECT_BODY (the project check)
 #   /v7/deployments   -> $LIST_CODE    / $LIST_BODY    (the production pre-check, previews)
 #   /v13/deployments/ -> $GET_CODE     / $GET_BODY     (the target read-back)
-#   https://*.vercel.app/ -> $PROBE_CODE, redirect to $PROBE_LOCATION (the unauthenticated probe)
+#   https://*.vercel.app/ -> $PROBE_CODE, redirect to $PROBE_LOCATION (the unauthenticated probe).
+#                         PROBE_CODE may list one code per try ("503 503 401"); the last repeats.
 # A code of `fail` makes curl itself fail, as on a network error. A request without -H is also
 # logged to $CURL_NOAUTH_LOG, and -L (following redirects) to $CURL_HEADERS as `followed`.
 stub_curl() {
@@ -143,7 +144,11 @@ printf '%s\n' "$url" >>"$CURL_LOG"
 [ "$auth" -eq 1 ] || printf '%s\n' "$url" >>"$CURL_NOAUTH_LOG"
 loc=''
 case "$url" in
-  https://*.vercel.app/) code=$PROBE_CODE body='' loc=$PROBE_LOCATION ;;
+  https://*.vercel.app/)
+    read -r -a codes <<<"$PROBE_CODE"
+    n=$(grep -c '\.vercel\.app/$' "$CURL_LOG")
+    [ "$n" -le "${#codes[@]}" ] || n=${#codes[@]}
+    code=${codes[$((n - 1))]} body='' loc=$PROBE_LOCATION ;;
   */v9/projects/*) code=$PROJECT_CODE body=$PROJECT_BODY ;;
   */v7/deployments\?*) code=$LIST_CODE body=$LIST_BODY ;;
   */v13/deployments/*) code=$GET_CODE body=$GET_BODY ;;
@@ -158,6 +163,11 @@ esac
 exit 0
 EOF
   chmod +x "$T/bin/curl"
+  # The probe sleeps between tries: record it instead of waiting.
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$SLEEP_LOG"\n' >"$T/bin/sleep"
+  chmod +x "$T/bin/sleep"
+  export SLEEP_LOG="$T/sleep.log"
+  : >"$SLEEP_LOG"
   export CURL_LOG="$T/curl.log" CURL_HEADERS="$T/curl.headers" CURL_NOAUTH_LOG="$T/curl.noauth"
   # A project this workflow may deploy to: Vercel Authentication on all deployments, no Git link.
   export PROJECT_CODE=200 PROJECT_BODY='{"id":"prj_123","name":"brand-brain","ssoProtection":{"deploymentType":"all"},"link":null}'
@@ -604,6 +614,8 @@ case_contract() {
   check "PR comment gets the environment" $?
   ! yq '.jobs.deploy.steps[] | select(.name == "Comment deploy URL on PR") | .with.script' "$WF" | grep -qF 'Vercel preview'
   check "PR comment label is not hardcoded to preview" $?
+  yq '.jobs.deploy.steps[] | select(.name == "Comment deploy URL on PR") | .with.script' "$WF" | grep -qF 'Opening it requires a Vercel login.'
+  check "PR comment says a Vercel login is required" $?
 }
 
 # A multi-line `folders:` block is listed one folder per line, not inside one pair of backticks.
@@ -675,7 +687,12 @@ case_check_production_guard() {
   export REF=refs/heads/main DEFAULT_BRANCH=''
   run_step
   expect_rc 1
-  says "not the default branch ('unknown')"
+  says "::error::Production refused: the workflow_dispatch event does not say which branch is the default one"
+  # An event whose payload may lack repository.default_branch (schedule) is refused, fail closed.
+  export EVENT_NAME=schedule REF=refs/heads/main DEFAULT_BRANCH=''
+  run_step
+  expect_rc 1
+  says "::error::Production refused: the schedule event does not say which branch is the default one"
 }
 
 # VERCEL_PROJECT_ID is an id (prj_...), never a project name.
@@ -931,43 +948,61 @@ case_deploy_production_readback() {
   says "Could not confirm that https://brand-brain-abc123.vercel.app is a production deployment"
 }
 
-# After the deploy, a visitor without a login must hit a login wall: 401/403, or a redirect to
-# Vercel's SSO or login. Anything else fails the job with no url output (so no PR comment, and the
-# GitHub deployment is recorded as failed).
+# After the deploy, a visitor without a login must hit a login wall: 401, or a redirect to
+# Vercel's SSO or login. A site that answers the visitor itself (2xx, 404, another redirect) is
+# NOT protected. No answer, 403 (Firewall rules can send it on a public deployment), 429 and 5xx
+# cannot confirm either way: retried three times, then the job fails with its own message. Every
+# failure leaves no url output (so no PR comment, and the GitHub deployment is recorded as failed).
+probe_run() { # <env> <codes> [location]
+  stub_curl
+  export PROBE_CODE=$2 PROBE_LOCATION=${3:-}
+  [ "$1" = production ] && export GET_BODY='{"uid":"dpl_2","target":"production"}'
+  run_step
+}
+probe_tries() { grep -c '\.vercel\.app/$' "$CURL_LOG"; }
 case_deploy_protection_probe() {
   step_script "Vercel deploy"
   stub_vercel "https://brand-brain-abc123.vercel.app"
-  local env case_
+  local env case_ code loc
   for env in preview production; do
     deploy_env "$env"
-    # Protected.
-    for case_ in "401|" "403|" "302|https://vercel.com/sso-api?url=x" "307|https://vercel.com/login?next=%2Fsso-api" "302|https://vercel.com/login"; do
-      stub_curl
-      export PROBE_CODE=${case_%%|*} PROBE_LOCATION=${case_#*|}
-      [ "$env" = production ] && export GET_BODY='{"uid":"dpl_2","target":"production"}'
-      run_step
+    # Protected, on the first try.
+    for case_ in "401|" "302|https://vercel.com/sso-api?url=x" "307|https://vercel.com/login?next=%2Fsso-api" "302|https://vercel.com/login"; do
+      probe_run "$env" "${case_%%|*}" "${case_#*|}"
       expect_rc 0
       [ "$OUTPUTS" = "url=https://brand-brain-abc123.vercel.app" ]; check "$env, probe $case_: url output (got: $OUTPUTS)" $?
+      [ "$(probe_tries)" -eq 1 ]; check "$env, probe $case_: one try" $?
     done
-    # Not protected.
-    for case_ in "200|" "404|" "500|" "302|https://brand-brain-abc123.vercel.app/wireframes/" "302|https://evil.example/vercel.com/sso-api" "302|https://vercel.com.evil.example/sso-api" "302|http://vercel.com/sso-api" "302|"; do
-      stub_curl
-      export PROBE_CODE=${case_%%|*} PROBE_LOCATION=${case_#*|}
-      [ "$env" = production ] && export GET_BODY='{"uid":"dpl_2","target":"production"}'
-      run_step
+    # Not protected: no retry, the delete-it message.
+    for case_ in "200|" "204|" "404|" "302|https://brand-brain-abc123.vercel.app/wireframes/" "302|https://evil.example/vercel.com/sso-api" "302|https://vercel.com.evil.example/sso-api" "302|http://vercel.com/sso-api" "302|"; do
+      code=${case_%%|*} loc=${case_#*|}
+      probe_run "$env" "$code" "$loc"
       expect_rc 1
-      says "::error::https://brand-brain-abc123.vercel.app is LIVE and NOT protected: a visitor without a Vercel login got HTTP ${case_%%|*}"
+      says "::error::https://brand-brain-abc123.vercel.app is LIVE and NOT protected: a visitor without a Vercel login got HTTP $code"
       says "Delete this deployment now in the Vercel dashboard"
       [ -z "$OUTPUTS" ]; check "$env, probe $case_: no url output (got: $OUTPUTS)" $?
+      [ "$(probe_tries)" -eq 1 ]; check "$env, probe $case_: not retried" $?
     done
-    # Unreachable: also no url, with its own message.
-    stub_curl
-    export PROBE_CODE=fail
-    [ "$env" = production ] && export GET_BODY='{"uid":"dpl_2","target":"production"}'
-    run_step
+    # Unconfirmed every time: three tries, 5 s apart, then the could-not-confirm message.
+    for code in 403 429 500 503 fail; do
+      probe_run "$env" "$code"
+      expect_rc 1
+      says "::error::Could not confirm that https://brand-brain-abc123.vercel.app is protected: after 3 tries"
+      says "Check it in Vercel before deleting it"
+      never_says "LIVE and NOT protected"
+      [ -z "$OUTPUTS" ]; check "$env, probe $code: no url output (got: $OUTPUTS)" $?
+      [ "$(probe_tries)" -eq 3 ]; check "$env, probe $code: three tries (got $(probe_tries))" $?
+      [ "$(tr '\n' ' ' <"$SLEEP_LOG")" = "5 5 " ]; check "$env, probe $code: 5 s between tries (got: $(cat "$SLEEP_LOG"))" $?
+    done
+    says "still got no answer"
+    # Unconfirmed, then an answer: the answer decides.
+    probe_run "$env" "503 fail 401"
+    expect_rc 0
+    [ "$(probe_tries)" -eq 3 ]; check "$env: retried until the login wall answered" $?
+    probe_run "$env" "429 200"
     expect_rc 1
-    says "Could not reach https://brand-brain-abc123.vercel.app without a login"
-    [ -z "$OUTPUTS" ]; check "$env, probe unreachable: no url output (got: $OUTPUTS)" $?
+    says "is LIVE and NOT protected: a visitor without a Vercel login got HTTP 200"
+    [ "$(probe_tries)" -eq 2 ]; check "$env: stops retrying once the site answers" $?
   done
   ! grep -q 'followed redirects' "$CURL_HEADERS"; check "the probe never follows redirects" $?
 }
@@ -1005,6 +1040,7 @@ case_deploy_token_from_env() {
 # Job-level concurrency: production queues per repository, previews cancel older runs of the
 # same pull request, and the group cannot collide with a caller's own workflow-level group.
 case_concurrency() {
+  # String assertions are all that can be tested outside GitHub; actionlint checks the syntax.
   local group cancel
   group=$(yq '.jobs.deploy.concurrency.group' "$WF")
   cancel=$(yq '.jobs.deploy.concurrency.cancel-in-progress' "$WF")
@@ -1013,6 +1049,11 @@ case_concurrency() {
   printf '%s' "$group" | grep -qF 'github.repository'; check "group is per repository" $?
   printf '%s' "$group" | grep -qF "inputs.environment == 'production' && 'production'"; check "one production group per repository" $?
   printf '%s' "$group" | grep -qF 'github.event.pull_request.number || github.ref'; check "previews grouped per pull request or ref" $?
+  printf '%s' "$group" | grep -qF 'toJSON(inputs.folders)'; check "group includes the folders, on one line" $?
+  printf '%s' "$group" | grep -qF 'inputs.concurrency-key'; check "group includes concurrency-key" $?
+  [ "$(yq '.on.workflow_call.inputs.concurrency-key.default' "$WF")" = "" ] &&
+    [ "$(yq '.on.workflow_call.inputs.concurrency-key.type' "$WF")" = string ]
+  check "concurrency-key is an optional string defaulting to ''" $?
   [ "$cancel" = "\${{ inputs.environment != 'production' }}" ]; check "production never cancelled, previews are (got: $cancel)" $?
   ! grep -rqE 'group: *refokus-platform-deploy-static' "$ROOT/examples"; check "no example uses the reusable's prefix" $?
 }
