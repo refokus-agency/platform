@@ -9,7 +9,7 @@ What secrets the reusables need, where they should live, and how to configure th
 | `GITHUB_TOKEN` | all workflows | **automatic** | Built-in, generated per run. No setup needed. |
 | `VERCEL_TOKEN` | `deploy.yml`, `deploy-static.yml` | **org** | Vercel personal or org-scoped token |
 | `VERCEL_ORG_ID` | `deploy.yml`, `deploy-static.yml` | **org** | Same across all Refokus Vercel projects |
-| `VERCEL_PROJECT_ID` | `deploy.yml`, `deploy-static.yml` | **repo** | Unique per Vercel project |
+| `VERCEL_PROJECT_ID` | `deploy.yml`, `deploy-static.yml` | **repo** | Unique per Vercel project. The id (`prj_...`), not the project name: `deploy-static.yml` refuses a name |
 | `RELEASE_APP_ID` | `release.yml` | **org or repo** | Optional. GitHub App ID for branch-protection bypass on `main`. Required when using `@semantic-release/git` against a branch with a "PRs required" ruleset. |
 | `RELEASE_APP_PRIVATE_KEY` | `release.yml` | **org or repo** | Optional. PEM private key paired with `RELEASE_APP_ID`. |
 | `ANTHROPIC_API_KEY` | `code-review.yml` | **org or repo** | Optional. Anthropic API key for the AI code review. Without it the review skips green — it never fails the run. See [Anthropic credentials for code review](#anthropic-credentials-for-code-review) below. |
@@ -289,7 +289,7 @@ Unique per Vercel project. Configured **per repo**.
 2. `cat .vercel/project.json` — the `projectId` field.
 3. Go to the repo's Actions secrets and add it as `VERCEL_PROJECT_ID`.
 
-You can also find the project ID in the Vercel dashboard: Project → Settings → General → "Project ID".
+You can also find the project ID in the Vercel dashboard: Project → Settings → General → "Project ID". It starts with `prj_`. Store the id, never the project name: `deploy-static.yml` refuses anything that is not `prj_` followed by letters and digits.
 
 ## Release bypass with a GitHub App
 

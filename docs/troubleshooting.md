@@ -162,15 +162,45 @@ A related error comes after the deploy: `<url> was deployed as a preview but Ver
 
 **Cause:** `deploy-static.yml` never deploys production from a pull request: its head has not been reviewed or merged. A caller passes `environment: production` on a pull request trigger.
 
-**Fix:** use `environment: preview` in the pull request caller (`pr-preview-static.yml`), and deploy production from `main-production-static.yml`, which runs on a push to the default branch.
+**Fix:** use `environment: preview` in the pull request caller (`pr-preview-static.yml`), and deploy production from `main-production-static.yml`, which runs on the default branch.
 
 ## Static production refused: "this run is on '<ref>', not the default branch"
 
 **Symptoms:** `Check inputs and Vercel secrets` fails with `Production refused: this run is on 'refs/heads/<branch>', not the default branch ('main')`.
 
-**Cause:** production only deploys the repository's default branch. The run was a push to, or a manual run on, another branch or a tag, or the repository's default branch is not the one the caller triggers on.
+**Cause:** production only deploys runs on the repository's default branch. Any event there passes (a push, a manual run, `schedule`, `workflow_run`, `repository_dispatch`...) except a pull request. This run was on another branch or a tag, or the repository's default branch is not the one the caller triggers on.
 
 **Fix:** run the production caller on the default branch (Actions → Run workflow → pick the default branch). If the repository's default branch is not `main`, change `branches:` and the `if:` in `main-production-static.yml` to it.
+
+## Static deploy fails: "VERCEL_PROJECT_ID must be a Vercel project id"
+
+**Symptoms:** `Check inputs and Vercel secrets` fails with `VERCEL_PROJECT_ID must be a Vercel project id (prj_ followed by letters and digits, ...), not a project name`, or `Check the Vercel project` with `VERCEL_PROJECT_ID is not a Vercel project id (prj_...)`.
+
+**Cause:** the secret holds a project name (or a malformed id). `deploy-static.yml` takes only the id: a name is resolved within the scope and could point at another project after a rename.
+
+**Fix:** copy the id from the Vercel dashboard (project → **Settings** → **General** → **Project ID**, it starts with `prj_`) into the repository's `VERCEL_PROJECT_ID` secret.
+
+## Static deploy fails: "is LIVE and NOT protected"
+
+**Symptoms:** `Vercel deploy` fails after the upload with:
+
+```text
+::error::https://<deployment>.vercel.app is LIVE and NOT protected: a visitor without a Vercel login got HTTP 200, not a login wall. ...
+```
+
+or with `Could not reach https://<deployment>.vercel.app without a login to confirm it is protected.`
+
+**Cause:** after the deploy, the job requests the URL with no token and no redirects followed, and expects `401`/`403` or a redirect to `https://vercel.com/sso-api…` or `https://vercel.com/login…`. Something else came back, so the content may be public even though the project check passed: protection changed between the check and the deploy, a bypass applies to this URL, or Vercel answered differently from what the check expects. The job wrote no `url` and no PR comment, and marked the GitHub deployment failed.
+
+**Fix, now:** open the URL in a private browser window. If it shows content without a login, delete the deployment: Vercel dashboard → project → **Deployments** → that deployment → **Delete**. For production, also roll the production domain back to a protected deployment, or delete it too. Then check **Settings** → **Deployment Protection**: Vercel Authentication on **All Deployments**, and no protection bypass you did not set up. Re-run the job only after that.
+
+## Static production fails: "was deployed with --prod but Vercel reports target"
+
+**Symptoms:** `Vercel deploy` fails with `<url> was deployed with --prod but Vercel reports target '<target>'`, or `Could not confirm that <url> is a production deployment (Vercel API HTTP <code>)`.
+
+**Cause:** the read-back of the new deployment did not confirm it is production (`target: production`). The production domain may still serve the previous deployment.
+
+**Fix:** check the project's production deployment in the Vercel dashboard. If the new one is not production, re-run the job; if it keeps happening, report it with the run log.
 
 ## Static deploy fails: "platform-ref must be main or a release tag"
 

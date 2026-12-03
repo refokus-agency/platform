@@ -74,7 +74,7 @@ You can't test a reusable workflow by "running" it — it only runs when called.
 
 This is the most realistic test — it exercises the actual caller → reusable path.
 
-**For `deploy-static.yml`, `platform-ref` only accepts `main` or a release tag**, so the scripts and the Vercel CLI lockfile it loads cannot come from your branch: a branch run uses your branch's workflow with `main`'s `stage-static-output.sh` and lockfile. A change to those files is covered by `test-stage-static-output.sh` and the `deploy-static Vercel CLI` job of `Script tests` before merge; to run it live, use a throwaway copy of the caller that calls a temporary fork of the workflow with the validation relaxed, never a change to the released one.
+**For `deploy-static.yml`, `platform-ref` only accepts `main` or a release tag**, so the scripts and the Vercel CLI lockfile it loads cannot come from your branch: a branch run uses your branch's workflow with `main`'s `stage-static-output.sh` and lockfile. A change to those files is covered by `test-stage-static-output.sh` and the `Vercel CLI lockfile` workflow before merge; to run it live, use a throwaway copy of the caller that calls a temporary fork of the workflow with the validation relaxed, never a change to the released one.
 
 **For `code-review.yml` this is the only option, and step 3 differs.** Trigger it by commenting `@claude review` on a pull request in the test repo, not by pushing. And do not reach for the dogfood caller in this repo instead: GitHub runs an `issue_comment` workflow from the default branch, so the in-repo caller exercises `code-review.yml` as it exists on `main`, never the version on your branch. See [architecture.md](architecture.md#testing-a-change-to-code-reviewyml).
 
@@ -201,7 +201,7 @@ If you change [`review-context.sh`](../.github/scripts/review-context.sh) or the
 
 If you change the `Resolve actor` step in `code-review.yml` (who may request a review), run `./.github/scripts/test-resolve-actor.sh`. It uses the same stub `gh`, and the `Script tests` workflow runs it on every pull request. The step decides which commenters get a review in every caller, so add a case for any behaviour you change.
 
-If you change [`stage-static-output.sh`](../.github/scripts/stage-static-output.sh) or a step in `deploy-static.yml`, run `./.github/scripts/test-stage-static-output.sh`. It builds throwaway repositories with symlinks, dotfiles and odd file names, and runs the workflow's own steps against stubs for the Vercel CLI, `npm` and the Vercel API, so it needs no token or network. The `Script tests` workflow runs it on every pull request. The script decides what a repository publishes to Vercel and is fetched from `platform-ref` at run time, so add a case for any rule you change.
+If you change [`stage-static-output.sh`](../.github/scripts/stage-static-output.sh) or a step in `deploy-static.yml`, run `./.github/scripts/test-stage-static-output.sh`. It builds throwaway repositories with symlinks, dotfiles and odd file names, and runs the workflow's own steps against stubs for the Vercel CLI, `npm` and the Vercel API (plus one `github-script` step in `node`), so it needs no token or network. The `Script tests` workflow runs it on every pull request. The script decides what a repository publishes to Vercel and is fetched from `platform-ref` at run time, so add a case for any rule you change.
 
 **Bumps are Dependabot's job, not yours.** Dependabot updates the SHA and its version comment together, weekly, so its PRs pass the gate unmodified.
 
