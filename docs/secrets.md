@@ -102,6 +102,7 @@ jobs:
     with:
       environment: preview   # or production
       folders: wireframes artifacts
+      platform-ref: v2
     secrets:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
@@ -269,6 +270,8 @@ A Vercel token with access to deploy the project.
 4. Name it (e.g. `github-actions-refokus`).
 5. Scope: if possible, scope to the Refokus team/org. Otherwise it's a personal token.
 6. Copy and save as `VERCEL_TOKEN` in org secrets.
+
+**Anyone with write access to a caller repository can read this token.** A pull request opened from a branch of the same repository runs the caller workflow with the repository's secrets, `secrets: inherit` included, and the workflow file it runs comes from that branch: a collaborator with write access can change it to print or send the token. This is unchanged from `deploy.yml`, and it applies to `deploy-static.yml` the same way (fork pull requests and Dependabot get no secrets, which is why the example callers skip them). So scope the token as narrowly as Vercel allows: a token limited to the Refokus team, not a personal token with access to every scope, with an expiry, and rotated when someone with write access leaves. For the Brand Brains, where the repository content is confidential, keep write access to the people who already may read everything the token can deploy.
 
 ### `VERCEL_ORG_ID`
 

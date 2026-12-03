@@ -107,24 +107,94 @@ Error: Multiple versions of pnpm specified:
 - Remove `pnpm-version` from the caller's `with:` block (recommended). The setup action then uses the version `package.json` declares, and the `Resolve pnpm version` step logs `source: packageManager`.
 - Or pass the exact version `package.json` pins: `pnpm-version: '11.17.0'`. You then have two places to keep in sync.
 
-## Static preview refused: "the Vercel project has no production deployment yet"
+## Static deploy refused: "Vercel Authentication does not protect all deployments"
 
-**Symptoms:** a `deploy-static.yml` preview fails at `Check the project has a production deployment` with:
+**Symptoms:** a `deploy-static.yml` preview or production deploy fails at `Check the Vercel project` with:
 
 ```text
-::error::Preview refused: the Vercel project has no production deployment yet. Vercel makes a project's first deployment production, so this preview would go live on the production domain. Deploy production once from the default branch with the production caller (e.g. Actions -> Run workflow on main), then re-run this preview.
+::error::Deploy refused: Vercel Authentication does not protect all deployments of this project (ssoProtection.deploymentType is '<value>', needs 'all'), so its content could be served to anyone with the URL. ...
 ```
 
-The same step says `could not check for a production deployment (Vercel API HTTP <code>)` or `could not read the Vercel API's list of production deployments` when it could not get an answer. It refuses then too, because an unknown answer is not a safe one.
+**Cause:** the callers publish content from private client repositories, so every URL of the project, production domain included, must require a Vercel login. `<value>` is the project's current scope: `none` (Vercel Authentication is off), `preview` or `prod_deployment_urls_and_all_previews` (Standard Protection, the production domain is public), or `all_except_custom_domains`.
 
-**Cause:** Vercel promotes a project's first deployment to production even without `--prod`. A preview sent to a project that was never deployed to production would replace nothing and go live on `<project>.vercel.app`. That happened once, which is why the check exists.
+**Fix:** in the Vercel dashboard, open the project → **Settings** → **Deployment Protection**, turn **Vercel Authentication** on and set it to **All Deployments**, save, and re-run the job. Nothing was uploaded.
+
+## Static deploy refused: "the Vercel project is connected to a Git repository"
+
+**Symptoms:** `Check the Vercel project` fails with:
+
+```text
+::error::Deploy refused: the Vercel project is connected to a Git repository (github). Vercel's Git integration deploys the whole repository on every push, bypassing the folder allowlist. ...
+```
+
+**Cause:** a Git-connected project is also deployed by Vercel itself on every push, from the whole repository, so the folder allowlist protects nothing. If the project was connected while the repository held confidential folders, check its deployments list for builds Vercel made from Git and delete them.
+
+**Fix:** in the Vercel dashboard, open the project → **Settings** → **Git** and click **Disconnect**, then re-run the job. Create new projects with the CLI (`vercel project add <name>`) so they are never connected.
+
+## Static deploy refused: "could not read the Vercel project's settings"
+
+**Symptoms:** `Check the Vercel project` fails with `could not read the Vercel project's settings (Vercel API HTTP <code>)` or `(the API answer is not a project)`.
+
+**Cause and fix:** the check fails closed, so an unknown answer refuses the deploy. **401 or 403:** `VERCEL_TOKEN` can't read the project, or `VERCEL_ORG_ID` is not the team that owns it. **404:** `VERCEL_PROJECT_ID` or `VERCEL_ORG_ID` is wrong. **000 or 5xx:** Vercel was unreachable; re-run the job.
+
+## Static preview refused: "the Vercel project has no READY production deployment"
+
+**Symptoms:** a `deploy-static.yml` preview fails at `Check the Vercel project` with:
+
+```text
+::error::Preview refused: the Vercel project has no READY production deployment. Vercel makes a project's first deployment production, so this preview would go live on the production domain. Deploy production once from the default branch with the production caller (e.g. Actions -> Run workflow on main), then re-run this preview.
+```
+
+The same step says `could not check for a READY production deployment (Vercel API HTTP <code>)` or `could not read the Vercel API's list of production deployments` when it could not get an answer. It refuses then too, because an unknown answer is not a safe one.
+
+**Cause:** Vercel promotes a project's first deployment to production even without `--prod`. A preview sent to a project that was never deployed to production would replace nothing and go live on `<project>.vercel.app`. That happened once, which is why the check exists. A production deployment that failed or is still building does not count: only a `READY` one does.
 
 **Fix:**
 
-- **No production deployment yet:** run the production caller once. With `main-production-static.yml`, that's Actions → Deploy Production → Run workflow on `main`. Then re-run the preview.
+- **No READY production deployment yet:** run the production caller once. With `main-production-static.yml`, that's Actions → Deploy Production → Run workflow on `main`. Then re-run the preview.
 - **HTTP 401 or 403:** `VERCEL_TOKEN` can't read the project's deployments, or `VERCEL_ORG_ID` is not the team that owns it. **404:** `VERCEL_PROJECT_ID` or `VERCEL_ORG_ID` is wrong. **000 or 5xx:** Vercel was unreachable. Re-run the job.
 
 A related error comes after the deploy: `<url> was deployed as a preview but Vercel reports target 'production'`. The pre-check passed, but Vercel still made the deployment production, so it is live on the production domain. The job fails so this doesn't go unnoticed. Redeploy production from the default branch, or roll back in the Vercel dashboard. `Could not confirm that <url> is a preview` means the read-back itself failed. Check the deployment's target in the Vercel dashboard.
+
+## Static production refused: "this run was triggered by pull_request"
+
+**Symptoms:** `Check inputs and Vercel secrets` fails with `Production refused: this run was triggered by pull_request` (or `pull_request_target`).
+
+**Cause:** `deploy-static.yml` never deploys production from a pull request: its head has not been reviewed or merged. A caller passes `environment: production` on a pull request trigger.
+
+**Fix:** use `environment: preview` in the pull request caller (`pr-preview-static.yml`), and deploy production from `main-production-static.yml`, which runs on a push to the default branch.
+
+## Static production refused: "this run is on '<ref>', not the default branch"
+
+**Symptoms:** `Check inputs and Vercel secrets` fails with `Production refused: this run is on 'refs/heads/<branch>', not the default branch ('main')`.
+
+**Cause:** production only deploys the repository's default branch. The run was a push to, or a manual run on, another branch or a tag, or the repository's default branch is not the one the caller triggers on.
+
+**Fix:** run the production caller on the default branch (Actions → Run workflow → pick the default branch). If the repository's default branch is not `main`, change `branches:` and the `if:` in `main-production-static.yml` to it.
+
+## Static deploy fails: "platform-ref must be main or a release tag"
+
+**Symptoms:** `Check inputs and Vercel secrets` fails with `platform-ref must be main or a release tag such as v2, v2.3 or v2.3.0 (got: '<value>')`.
+
+**Cause:** `platform-ref` picks the code that decides what a private repository publishes, so `deploy-static.yml` only accepts `main` or a release tag, never a branch or a commit SHA.
+
+**Fix:** set `platform-ref` to the same ref as the `uses:` line (`v2` in the examples), or remove it to use `main`.
+
+## Static deploy fails: "package-lock.json is missing at platform-ref"
+
+**Symptoms:** `Install the Vercel CLI` fails with `.platform/.github/scripts/vercel-cli/package-lock.json is missing at platform-ref '<ref>'`.
+
+**Cause:** `platform-ref` points at a release from before `deploy-static.yml` installed its CLI from a lockfile.
+
+**Fix:** use a `platform-ref` that ships `deploy-static.yml`: the same ref as your `uses:` line, a later release tag, or `main`.
+
+## Static deploy fails: "A path contains a control character"
+
+**Symptoms:** `Stage allowlisted folders` fails with `A path contains a control character (newline, tab...): $'wireframes/page\nname.html'`, followed by `N path(s) contain a control character. Nothing was staged.`
+
+**Cause:** a file or folder under a listed folder has a newline, tab or other control character in its name, usually from a copy-paste or a tool that saved the name as typed. Such a name cannot be listed one per line or published safely, so nothing is deployed. The name is shown quoted (`$'...'`), with `\n` for a newline and `\t` for a tab.
+
+**Fix:** rename the file in the repository (`git mv`) to a name without control characters, push, and let the deploy run again.
 
 ## Deploys work on preview but fail on production
 
