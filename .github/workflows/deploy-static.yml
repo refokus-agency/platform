@@ -202,6 +202,10 @@ jobs:
       # checkout into a directory that holds nothing else, which the deploy runs from: the CLI
       # reads files from its working directory (vercel.json, .vercelignore, .vercel/project.json,
       # .env*, .npmrc), and the caller's repository must not be able to steer it with any of them.
+      # --allow-empty: zero files stage an empty output instead of failing here, and the `files`
+      # output says so. Whether that is fine (a project never deployed) or an error (a live site
+      # would be replaced by nothing) is decided by the project check below; an empty output is
+      # never uploaded either way.
       - name: Stage allowlisted folders
         id: stage
         env:
@@ -220,12 +224,18 @@ jobs:
           read -r -d '' -a folders <<<"$FOLDERS" || true
           flags=()
           if [ "$EXCLUDE_READMES" != "true" ]; then flags+=(--keep-readmes); fi
+          # A platform-ref older than --allow-empty (v2.2.0) refuses zero files itself, as before.
+          if grep -qF -- '--allow-empty' "$script"; then flags+=(--allow-empty); fi
           bash "$script" ${flags[@]+"${flags[@]}"} . .vercel/output "${folders[@]}"
           dir="$RUNNER_TEMP/deploy-static"
           rm -rf "$dir"
           mkdir -p "$dir/.vercel"
           mv .vercel/output "$dir/.vercel/output"
+          # Counted from what was staged, not from the script's log. Paths with a newline were
+          # refused by the script, so one line is one file.
+          files=$(find "$dir/.vercel/output/static" -type f | wc -l | tr -d '[:space:]')
           echo "dir=$dir" >>"$GITHUB_OUTPUT"
+          echo "files=$files" >>"$GITHUB_OUTPUT"
 
       # Before any deploy, preview or production, the project must be one this workflow can
       # publish to without leaking anything (all fail closed: an unknown answer refuses):
@@ -236,9 +246,18 @@ jobs:
       #   - For a preview, a READY production deployment. Vercel makes a project's first deployment
       #     production even without --prod, so a preview to a never-deployed project would go live
       #     on the production domain. Production deploys skip this part: they are what fixes it.
+      # Then, when staging found zero files (preview or production), the same READY production
+      # query decides: none yet means a new repository with nothing to publish, so the job ends
+      # green with a notice and output nothing-to-publish=true, and every later step that
+      # deploys or reports is skipped. One exists means an empty deploy would replace a live site
+      # with nothing, so the job fails, as does an API error (unknown is not safe). This runs only
+      # after the protection and Git checks pass, so a misconfigured project fails loudly even
+      # while there is nothing to publish.
       - name: Check the Vercel project
+        id: project
         env:
           ENVIRONMENT: ${{ inputs.environment }}
+          FILES: ${{ steps.stage.outputs.files }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
@@ -286,20 +305,48 @@ jobs:
           [ "$failed" -eq 0 ] || exit 1
           echo "The Vercel project protects all deployments with Vercel Authentication and is not connected to Git."
 
+          # Sets has_production to yes or no; on an answer it cannot read, returns 1 with $why.
+          check_production() {
+            local code count
+            code=$(api_get "https://api.vercel.com/v7/deployments?projectId=${VERCEL_PROJECT_ID}${team:+&$team}&target=production&state=READY&limit=1")
+            if [ "$code" != 200 ]; then
+              why="could not check for a READY production deployment (Vercel API HTTP $code)."
+              return 1
+            fi
+            count=$(jq -r '.deployments | length' "$body" 2>/dev/null) || count=""
+            if ! [[ "$count" =~ ^[0-9]+$ ]]; then
+              why="could not read the Vercel API's list of production deployments."
+              return 1
+            fi
+            if [ "$count" -gt 0 ]; then has_production=yes; else has_production=no; fi
+          }
+
+          # Only an exact 0 skips: a missing or unreadable count takes the normal path, where the
+          # deploy step refuses an empty output on its own.
+          if [ "$FILES" = 0 ]; then
+            check_production || refuse "the listed folders have no files to publish, and the job $why An empty deploy must never replace a live site, so it only ends without deploying when it can confirm the project has no production deployment yet."
+            if [ "$has_production" = yes ]; then
+              echo "::error::No files to publish: every file in the listed folders is excluded (see the Stage allowlisted folders step) or the folders are empty, and the Vercel project already has a READY production deployment. Deploying an empty output would replace the live site with nothing, so nothing was deployed. Add content to the folders, or fix 'folders' in the caller workflow."
+              exit 1
+            fi
+            echo "::notice::Nothing to publish yet: the listed folders have no files to publish and the Vercel project has no production deployment, so nothing was deployed. The first content merged to the default branch will deploy production."
+            echo "nothing-to-publish=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           [ "$ENVIRONMENT" = preview ] || exit 0
           refuse_preview() {
             echo "::error::Preview refused: $1 Vercel makes a project's first deployment production, so this preview would go live on the production domain. Deploy production once from the default branch with the production caller (e.g. Actions -> Run workflow on main), then re-run this preview."
             exit 1
           }
-          code=$(api_get "https://api.vercel.com/v7/deployments?projectId=${VERCEL_PROJECT_ID}${team:+&$team}&target=production&state=READY&limit=1")
-          [ "$code" = 200 ] || refuse_preview "could not check for a READY production deployment (Vercel API HTTP $code)."
-          count=$(jq -r '.deployments | length' "$body" 2>/dev/null) || count=""
-          [[ "$count" =~ ^[0-9]+$ ]] || refuse_preview "could not read the Vercel API's list of production deployments."
-          [ "$count" -gt 0 ] || refuse_preview "the Vercel project has no READY production deployment."
+          check_production || refuse_preview "$why"
+          [ "$has_production" = yes ] || refuse_preview "the Vercel project has no READY production deployment."
           echo "The Vercel project has a READY production deployment: deploying a preview is safe."
 
+      # Skipped, like the deploy, when there is nothing to publish yet: no deployment is recorded.
       - name: Start GitHub deployment
         id: gh-deployment
+        if: ${{ steps.project.outputs.nothing-to-publish != 'true' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           ENVIRONMENT: ${{ inputs.environment }}
@@ -325,6 +372,7 @@ jobs:
       # read, build or upload the whole checkout.
       - name: Vercel deploy
         id: deploy
+        if: ${{ steps.project.outputs.nothing-to-publish != 'true' }}
         env:
           ENVIRONMENT: ${{ inputs.environment }}
           VERCEL_BIN: ${{ steps.vercel-cli.outputs.bin }}
@@ -344,6 +392,13 @@ jobs:
           cd "$DEPLOY_DIR"
           if [ "$(ls -A .)" != .vercel ] || [ "$(ls -A .vercel)" != output ]; then
             echo "::error::$DEPLOY_DIR holds more than .vercel/output; refusing to run the CLI there."
+            exit 1
+          fi
+          # Staging may produce an empty output (--allow-empty). It must never be uploaded: with
+          # --prod it would replace the live site with nothing. The project check skips this step
+          # when it is fine to have nothing; reaching here with nothing is a bug, so refuse.
+          if [ -z "$(find .vercel/output/static -type f -print -quit 2>/dev/null)" ]; then
+            echo "::error::The staged output has no files; refusing to deploy an empty site."
             exit 1
           fi
           # The target is always explicit, so the CLI never picks one itself.
@@ -457,15 +512,23 @@ jobs:
           FOLDERS: ${{ inputs.folders }}
           DEPLOY_URL: ${{ steps.deploy.outputs.url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          NOTHING_TO_PUBLISH: ${{ steps.project.outputs.nothing-to-publish }}
         shell: bash
         run: |
           {
             echo "### Vercel $ENVIRONMENT deploy (static)"
             echo ""
-            echo "- URL: $DEPLOY_URL"
+            label="Published folders"
+            if [ "$NOTHING_TO_PUBLISH" = true ]; then
+              echo "Nothing to publish yet: the listed folders have no files to publish and the Vercel project has no production deployment, so nothing was deployed. The first content merged to the default branch will deploy production."
+              echo ""
+              label="Folders"
+            else
+              echo "- URL: $DEPLOY_URL"
+            fi
             echo "- Commit: \`$HEAD_SHA\`"
             # `folders` may be a multi-line block: one list item per folder keeps the markdown intact.
-            echo "- Published folders:"
+            echo "- $label:"
             read -r -d '' -a folders <<<"$FOLDERS" || true
             for folder in "${folders[@]}"; do
               echo "  - \`$folder\`"

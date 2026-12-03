@@ -5,7 +5,7 @@
 # file outside the listed folders can never be published, whatever else the repository holds.
 #
 # Usage:
-#   stage-static-output.sh [--keep-readmes] <repo-root> <out-dir> <folder>...
+#   stage-static-output.sh [--keep-readmes] [--allow-empty] <repo-root> <out-dir> <folder>...
 #
 # <out-dir> must resolve to a directory inside <repo-root> (not the root itself, an ancestor of
 # it or anywhere outside it), because it is replaced. Writes config.json ({"version":3}) and
@@ -27,7 +27,10 @@
 #      out: it documents the repository for the team and is not published content. A README.md
 #      deeper down belongs to the content next to it and is published.
 #   6. At least one file must be published. An empty output would replace the live site with
-#      nothing on a production deploy, so zero files is an error, not an empty deploy.
+#      nothing on a production deploy, so zero files is an error, not an empty deploy. With
+#      --allow-empty, zero files instead stages a valid but empty output (config.json and an
+#      empty static/) and exits 0, and the caller decides what to do with it: deploy-static.yml
+#      uses it to skip a project that has never been deployed, and never uploads it.
 #   7. No path, published or excluded, may contain a control character (a byte 0x01-0x1f or
 #      0x7f: a newline, a tab, an escape...). Such a name would break the one-path-per-line
 #      listing below and could forge lines in the log, so it fails the run before any path is
@@ -35,7 +38,7 @@
 #      path that is not plain printable ASCII is printed quoted with printf %q, never raw.
 #
 # Prints each published path on stdout, then each excluded path with its reason, then a count.
-# Exit codes: 0 staged at least one file; 1 a listed folder is not a real directory, a folder
+# Exit codes: 0 staged at least one file (or, with --allow-empty, zero files); 1 a listed folder is not a real directory, a folder
 # could not be read in full, a path has a control character, nothing to publish, or staging failed (a mkdir or cp error); 2 usage
 # error, an invalid folder name or an <out-dir> outside the repository. <out-dir> is left
 # untouched on every non-zero exit.
@@ -43,15 +46,20 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 [--keep-readmes] <repo-root> <out-dir> <folder>..." >&2
+  echo "usage: $0 [--keep-readmes] [--allow-empty] <repo-root> <out-dir> <folder>..." >&2
   exit 2
 }
 
 KEEP_READMES=0
-if [ "${1:-}" = "--keep-readmes" ]; then
-  KEEP_READMES=1
+ALLOW_EMPTY=0
+while :; do
+  case "${1:-}" in
+    --keep-readmes) KEEP_READMES=1 ;;
+    --allow-empty) ALLOW_EMPTY=1 ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 [ $# -ge 2 ] || usage
 REPO_ROOT=$1
 OUT_DIR=$2
@@ -230,7 +238,7 @@ if [ "$NOT_FOLDERS" -gt 0 ]; then
   echo "error: $NOT_FOLDERS listed folder(s) are not folders in this repository. Nothing was staged." >&2
   exit 1
 fi
-if [ "${#INCLUDED[@]}" -eq 0 ]; then
+if [ "${#INCLUDED[@]}" -eq 0 ] && [ "$ALLOW_EMPTY" -eq 0 ]; then
   for entry in ${EXCLUDED[@]+"${EXCLUDED[@]}"}; do
     echo "excluded (${entry%% *}): $(show "${entry#* }")"
   done
@@ -238,6 +246,7 @@ if [ "${#INCLUDED[@]}" -eq 0 ]; then
   exit 1
 fi
 
+# With --allow-empty and zero files, the same steps stage config.json and an empty static/.
 # Staged into a fresh directory next to <out-dir> (same filesystem, so the moves below are
 # renames), then swapped in. A failed mkdir or cp leaves <out-dir> as it was. The resolved path
 # is used from here on, so every write lands inside the repository. <out-dir> is replaced, not

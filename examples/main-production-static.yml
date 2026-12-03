@@ -30,7 +30,11 @@
 # so pushes that touch neither folder don't redeploy.
 #
 # Run this once before the first preview: pr-preview-static.yml refuses previews until the
-# Vercel project has a production deployment.
+# Vercel project has a production deployment. While the folders have nothing to publish (only
+# their README.md) and production was never deployed, the run ends green with "Nothing to
+# publish yet" and deploys nothing; the first content merged to main deploys production. Once
+# production is live, a run with nothing to publish fails, so the site is never replaced by
+# nothing.
 #
 # workflow_dispatch is kept as an escape hatch — lets you re-run a production deploy from the
 # Actions tab without pushing a new commit, e.g. after changing the Vercel project settings.
