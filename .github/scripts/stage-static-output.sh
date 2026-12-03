@@ -27,10 +27,14 @@
 #      deeper down belongs to the content next to it and is published.
 #   6. At least one file must be published. An empty output would replace the live site with
 #      nothing on a production deploy, so zero files is an error, not an empty deploy.
+#   7. No path, published or excluded, may contain a control character (a newline, a tab, an
+#      escape...). Such a name would break the one-path-per-line listing below and could forge
+#      lines in the log, so it fails the run before any path is printed. The name is reported
+#      quoted with printf %q, never raw.
 #
 # Prints each published path on stdout, then each excluded path with its reason, then a count.
 # Exit codes: 0 staged at least one file; 1 a listed folder is not a real directory, a folder
-# could not be read in full, nothing to publish, or staging failed (a mkdir or cp error); 2 usage
+# could not be read in full, a path has a control character, nothing to publish, or staging failed (a mkdir or cp error); 2 usage
 # error, an invalid folder name or an <out-dir> outside the repository. <out-dir> is left
 # untouched on every non-zero exit.
 
@@ -139,6 +143,15 @@ INCLUDED=()
 EXCLUDED=()  # "<reason> <path>"
 n_dotfile=0 n_symlink=0 n_readme=0
 NOT_FOLDERS=0
+BAD_NAMES=0
+
+# Rule 7. Called on every path the walks return, before anything prints one.
+check_name() { # <path>
+  if [[ "$1" == *[[:cntrl:]]* ]]; then
+    echo "::error::A path contains a control character (newline, tab...): $(printf '%q' "$1"). Rename it: such names cannot be listed or published safely." >&2
+    BAD_NAMES=$((BAD_NAMES + 1))
+  fi
+}
 
 # Case-insensitive match for rule 5: the Linux runner treats README.md and readme.md as two files.
 shopt -s nocasematch
@@ -160,18 +173,21 @@ for folder in "${FOLDERS[@]}"; do
   # nothing inside a dot-folder is seen at all.
   walk "$WORK/dotfiles" "$folder" -mindepth 1 -name '.*' -prune -print0  # rule 3
   while IFS= read -r -d '' path; do
+    check_name "$path"
     EXCLUDED+=("dotfile $path")
     n_dotfile=$((n_dotfile + 1))
   done <"$WORK/dotfiles"
 
   walk "$WORK/symlinks" "$folder" -mindepth 1 -name '.*' -prune -o -type l -print0  # rule 4
   while IFS= read -r -d '' path; do
+    check_name "$path"
     EXCLUDED+=("symlink $path")
     n_symlink=$((n_symlink + 1))
   done <"$WORK/symlinks"
 
   walk "$WORK/files" "$folder" -mindepth 1 -name '.*' -prune -o -type f -print0  # rules 2 and 5
   while IFS= read -r -d '' path; do
+    check_name "$path"
     if [ "$KEEP_READMES" -eq 0 ] && [[ "$path" == "$folder/readme.md" ]]; then
       EXCLUDED+=("readme $path")
       n_readme=$((n_readme + 1))
@@ -182,6 +198,11 @@ for folder in "${FOLDERS[@]}"; do
 done
 
 shopt -u nocasematch
+
+if [ "$BAD_NAMES" -gt 0 ]; then
+  echo "error: $BAD_NAMES path(s) contain a control character. Nothing was staged." >&2
+  exit 1
+fi
 
 # Rules 1 and 6, checked before anything is staged. `vercel deploy --prebuilt --prod` with an
 # empty output would take the live site down, so neither case may reach the deploy.
