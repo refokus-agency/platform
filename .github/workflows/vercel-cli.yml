@@ -1,0 +1,50 @@
+name: Vercel CLI lockfile
+
+# Installs deploy-static.yml's Vercel CLI from .github/scripts/vercel-cli/package-lock.json the
+# way the workflow does, on the same runner image: proves the lockfile installs with
+# --ignore-scripts (each Dependabot bump included) and that the flags the deploy step passes
+# still exist. No token: it never talks to Vercel.
+#
+# Separate from Script tests because it downloads ~290 packages from npm, so it runs only when
+# something it checks changes. The `paths` filter is safe because no check is required on main;
+# if this job is ever made a required check, drop the filter, or a pull request that does not
+# match it waits for the check forever.
+
+on:
+  pull_request:
+    paths:
+      - .github/scripts/vercel-cli/**
+      - .github/workflows/deploy-static.yml
+      - .github/workflows/vercel-cli.yml
+
+# Read-only, by design: pull_request runs for forks too, and nothing here writes.
+permissions:
+  contents: read
+
+jobs:
+  vercel-cli:
+    name: deploy-static Vercel CLI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the CLI from the lockfile and check its deploy flags
+        env:
+          VERCEL_TELEMETRY_DISABLED: '1'
+        run: |
+          dir="$RUNNER_TEMP/vercel-cli"
+          mkdir -p "$dir"
+          cp .github/scripts/vercel-cli/package.json .github/scripts/vercel-cli/package-lock.json "$dir/"
+          cd "$dir"
+          npm ci --ignore-scripts --no-audit --no-fund
+          want=$(jq -r '.dependencies.vercel' package.json)
+          version=$(node_modules/.bin/vercel --version 2>/dev/null | tail -n 1)
+          echo "vercel --version: $version"
+          [ "$version" = "$want" ] || { echo "::error::Expected Vercel CLI $want, got '$version'."; exit 1; }
+          help=$(node_modules/.bin/vercel deploy --help 2>&1)
+          for flag in --prebuilt --prod --environment; do
+            grep -qE -- "^ +${flag}\b" <<<"$help" || { echo "::error::vercel deploy --help no longer lists $flag."; exit 1; }
+          done
