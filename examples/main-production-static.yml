@@ -38,7 +38,8 @@
 # deploy-static.yml itself refuses production unless the run is on the repository's default
 # branch and not a pull request, whatever the `if:` below says. Any other event on the default
 # branch passes (a push, a manual run...), so only add triggers you want to deploy production.
-# An event whose payload lacks repository.default_branch (schedule may) is refused, fail closed. If your default branch is not `main`, change both `branches:` and the `if:`.
+# An event whose payload lacks repository.default_branch (schedule may) is refused, fail
+# closed. If your default branch is not `main`, change both `branches:` and the `if:`.
 #
 # deploy-static.yml also serializes deploys itself (production queued per repository, previews
 # cancelled per pull request), with a group name of its own, so the `concurrency:` below
