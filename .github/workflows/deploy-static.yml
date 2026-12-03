@@ -64,6 +64,15 @@ jobs:
     # grant. Callers need `contents: read` (checkout), `deployments: write` (GitHub deployment;
     # required for preview, optional for production) and, for preview, `pull-requests: write`
     # (PR comment). See examples/*-static.yml.
+    # Job-level, so it holds whatever the caller's own concurrency says. The group starts with a
+    # prefix no caller uses: a caller workflow-level group with the same name would make this job
+    # wait for its own workflow, forever. Production: one deploy per repository at a time, queued,
+    # never cancelled mid-upload (a cancelled `vercel deploy --prod` still finishes on Vercel's
+    # side). GitHub keeps one pending run per group, so a newer push replaces a queued older one.
+    # Previews: one per pull request (or ref), and a newer push cancels the older run.
+    concurrency:
+      group: refokus-platform-deploy-static-${{ github.repository }}-${{ inputs.environment == 'production' && 'production' || format('preview-{0}', github.event.pull_request.number || github.ref) }}
+      cancel-in-progress: ${{ inputs.environment != 'production' }}
     outputs:
       url: ${{ steps.deploy.outputs.url }}
     steps:
@@ -90,12 +99,12 @@ jobs:
           if [ "$ENVIRONMENT" = production ]; then
             case "$EVENT_NAME" in
               pull_request|pull_request_target)
-                echo "::error::Production refused: this run was triggered by $EVENT_NAME. Deploy production only from a push to, or a manual run on, the default branch ('${DEFAULT_BRANCH:-unknown}')."
+                echo "::error::Production refused: this run was triggered by $EVENT_NAME. Production only deploys runs on the default branch ('${DEFAULT_BRANCH:-unknown}') that are not pull requests, such as a push or a manual run."
                 failed=1
                 ;;
               *)
                 if [ -z "$DEFAULT_BRANCH" ] || [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
-                  echo "::error::Production refused: this run is on '$REF', not the default branch ('${DEFAULT_BRANCH:-unknown}'). Deploy production only from a push to, or a manual run on, the default branch."
+                  echo "::error::Production refused: this run is on '$REF', not the default branch ('${DEFAULT_BRANCH:-unknown}'). Production only deploys runs on the default branch that are not pull requests, such as a push or a manual run."
                   failed=1
                 fi
                 ;;
@@ -110,6 +119,12 @@ jobs:
           # The folder names themselves are checked by stage-static-output.sh.
           if [ -z "${FOLDERS//[[:space:]]/}" ]; then
             echo "::error::folders is empty. List the top-level folders to publish, e.g. 'wireframes artifacts'."
+            failed=1
+          fi
+          # The project id, never a name: a name is resolved within the scope and could point at
+          # another project after a rename.
+          if [ -n "$VERCEL_PROJECT_ID" ] && ! [[ "$VERCEL_PROJECT_ID" =~ ^prj_[A-Za-z0-9]+$ ]]; then
+            echo "::error::VERCEL_PROJECT_ID must be a Vercel project id (prj_ followed by letters and digits, from Project Settings -> General -> Project ID), not a project name."
             failed=1
           fi
           missing=""
@@ -148,6 +163,7 @@ jobs:
         id: vercel-cli
         env:
           PLATFORM_REF: ${{ inputs.platform-ref }}
+          VERCEL_TELEMETRY_DISABLED: '1'
         shell: bash
         run: |
           src=.platform/.github/scripts/vercel-cli
@@ -165,8 +181,12 @@ jobs:
           echo "bin=$bin" >>"$GITHUB_OUTPUT"
 
       # Before the GitHub deployment starts: a bad folder name fails here without leaving a
-      # failed deployment behind, and staging is cheap.
+      # failed deployment behind, and staging is cheap. The Build Output is then moved out of the
+      # checkout into a directory that holds nothing else, which the deploy runs from: the CLI
+      # reads files from its working directory (vercel.json, .vercelignore, .vercel/project.json,
+      # .env*, .npmrc), and the caller's repository must not be able to steer it with any of them.
       - name: Stage allowlisted folders
+        id: stage
         env:
           FOLDERS: ${{ inputs.folders }}
           EXCLUDE_READMES: ${{ inputs.exclude-readmes }}
@@ -184,6 +204,11 @@ jobs:
           flags=()
           if [ "$EXCLUDE_READMES" != "true" ]; then flags+=(--keep-readmes); fi
           bash "$script" ${flags[@]+"${flags[@]}"} . .vercel/output "${folders[@]}"
+          dir="$RUNNER_TEMP/deploy-static"
+          rm -rf "$dir"
+          mkdir -p "$dir/.vercel"
+          mv .vercel/output "$dir/.vercel/output"
+          echo "dir=$dir" >>"$GITHUB_OUTPUT"
 
       # Before any deploy, preview or production, the project must be one this workflow can
       # publish to without leaking anything (all fail closed: an unknown answer refuses):
@@ -206,9 +231,8 @@ jobs:
             echo "::error::Deploy refused: $1"
             exit 1
           }
-          for name in VERCEL_ORG_ID VERCEL_PROJECT_ID; do
-            [[ "${!name}" =~ ^[A-Za-z0-9_-]+$ ]] || refuse "$name is not a Vercel id."
-          done
+          [[ "$VERCEL_ORG_ID" =~ ^[A-Za-z0-9_-]+$ ]] || refuse "VERCEL_ORG_ID is not a Vercel id."
+          [[ "$VERCEL_PROJECT_ID" =~ ^prj_[A-Za-z0-9]+$ ]] || refuse "VERCEL_PROJECT_ID is not a Vercel project id (prj_...)."
           # teamId only for a team scope: for a personal account VERCEL_ORG_ID is a user id, which
           # the API does not accept as a teamId.
           team=""
@@ -282,11 +306,24 @@ jobs:
         env:
           ENVIRONMENT: ${{ inputs.environment }}
           VERCEL_BIN: ${{ steps.vercel-cli.outputs.bin }}
+          DEPLOY_DIR: ${{ steps.stage.outputs.dir }}
+          VERCEL_TELEMETRY_DISABLED: '1'
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
         shell: bash
         run: |
+          # Run from the staging directory, never the checkout: it holds .vercel/output and nothing
+          # else, so no file of the caller's repository can configure the CLI.
+          if [ -z "$DEPLOY_DIR" ] || [ ! -f "$DEPLOY_DIR/.vercel/output/config.json" ]; then
+            echo "::error::The staged output is missing ('$DEPLOY_DIR/.vercel/output'). The staging step must run first."
+            exit 1
+          fi
+          cd "$DEPLOY_DIR"
+          if [ "$(ls -A .)" != .vercel ] || [ "$(ls -A .vercel)" != output ]; then
+            echo "::error::$DEPLOY_DIR holds more than .vercel/output; refusing to run the CLI there."
+            exit 1
+          fi
           # The target is always explicit, so the CLI never picks one itself.
           case "$ENVIRONMENT" in
             production) target_flags=(--prod) ;;
@@ -302,29 +339,55 @@ jobs:
             exit 1
           fi
 
-          # Defence in depth for the pre-check: read the target back. It cannot undo a preview that
-          # went to production, but it fails the job instead of reporting a preview.
-          if [ "$ENVIRONMENT" = "preview" ]; then
-            # teamId only for a team scope, as in the pre-check.
-            team_query=""
-            if [[ "$VERCEL_ORG_ID" == team_* ]]; then team_query="?teamId=${VERCEL_ORG_ID}"; fi
-            body=$(mktemp)
-            trap 'rm -f "$body"' EXIT
-            code=$(curl -sS --retry 2 --max-time 30 -o "$body" -w '%{http_code}' \
-              -H @<(printf 'Authorization: Bearer %s\n' "$VERCEL_TOKEN") \
-              "https://api.vercel.com/v13/deployments/${url#https://}${team_query}") || code=000
-            if [ "$code" != 200 ]; then
-              echo "::error::Could not confirm that $url is a preview (Vercel API HTTP $code). Check its target in the Vercel dashboard."
-              exit 1
-            fi
-            # A preview's target is null. A body without the key at all ({} or an error object)
-            # confirms nothing, so it is refused like an unreadable one.
-            target=$(jq -er 'if has("target") then (.target // "preview") else error("no target") end' "$body" 2>/dev/null) || target=""
-            if [ "$target" != "preview" ]; then
-              echo "::error::$url was deployed as a preview but Vercel reports target '${target:-unreadable}'. If that is production, it is now live on the production domain: redeploy production from the default branch, or roll back in the Vercel dashboard."
-              exit 1
-            fi
+          # Defence in depth for the pre-checks: read the target back, for both environments. It
+          # cannot undo a deployment, but it fails the job instead of reporting the wrong one.
+          # teamId only for a team scope, as in the project check.
+          team_query=""
+          if [[ "$VERCEL_ORG_ID" == team_* ]]; then team_query="?teamId=${VERCEL_ORG_ID}"; fi
+          body=$(mktemp)
+          trap 'rm -f "$body"' EXIT
+          code=$(curl -sS --retry 2 --max-time 30 -o "$body" -w '%{http_code}' \
+            -H @<(printf 'Authorization: Bearer %s\n' "$VERCEL_TOKEN") \
+            "https://api.vercel.com/v13/deployments/${url#https://}${team_query}") || code=000
+          if [ "$code" != 200 ]; then
+            echo "::error::Could not confirm that $url is a $ENVIRONMENT deployment (Vercel API HTTP $code). Check its target in the Vercel dashboard."
+            exit 1
           fi
+          # A preview's target is null. A body without the key at all ({} or an error object)
+          # confirms nothing, so it is refused like an unreadable one.
+          target=$(jq -er 'if has("target") then (.target // "preview") else error("no target") end' "$body" 2>/dev/null) || target=""
+          if [ "$target" != "$ENVIRONMENT" ]; then
+            if [ "$ENVIRONMENT" = preview ]; then
+              echo "::error::$url was deployed as a preview but Vercel reports target '${target:-unreadable}'. If that is production, it is now live on the production domain: redeploy production from the default branch, or roll back in the Vercel dashboard."
+            else
+              echo "::error::$url was deployed with --prod but Vercel reports target '${target:-unreadable}'. The production domain may still serve the previous deployment: check the project's production deployment in the Vercel dashboard."
+            fi
+            exit 1
+          fi
+
+          # The project check required Vercel Authentication on all deployments; confirm this
+          # deployment actually refuses a visitor. No token, no bypass header and no redirects
+          # followed: 401/403, or a redirect to Vercel's login, is protected. Anything else,
+          # a 200 above all, means the content is public right now.
+          probe=$(curl -sS --retry 2 --max-time 30 -o /dev/null -w '%{http_code} %{redirect_url}' "$url/") || probe="000 "
+          status=${probe%% *}
+          location=${probe#* }
+          protected=0
+          case "$status" in
+            401|403) protected=1 ;;
+            3[0-9][0-9])
+              if [[ "$location" =~ ^https://vercel\.com/(sso-api|login)([/?#]|$) ]]; then protected=1; fi
+              ;;
+          esac
+          if [ "$status" = 000 ]; then
+            echo "::error::Could not reach $url without a login to confirm it is protected. Treat it as LIVE and possibly NOT protected: open it in a private browser window; if it shows content without a Vercel login, delete the deployment in the Vercel dashboard (project -> Deployments -> this deployment -> Delete) and set Vercel Authentication to All Deployments."
+            exit 1
+          fi
+          if [ "$protected" -ne 1 ]; then
+            echo "::error::$url is LIVE and NOT protected: a visitor without a Vercel login got HTTP $status${location:+ (redirect to $location)}, not a login wall. Anyone with the URL may be able to read it. Delete this deployment now in the Vercel dashboard (project -> Deployments -> this deployment -> Delete; for production, also roll the production domain back), then set Settings -> Deployment Protection -> Vercel Authentication to All Deployments before re-running."
+            exit 1
+          fi
+          echo "Protected: an unauthenticated request got HTTP $status${location:+ -> $location}."
 
           echo "url=$url" >>"$GITHUB_OUTPUT"
           echo "Deployed to: $url"

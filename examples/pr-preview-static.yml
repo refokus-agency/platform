@@ -10,8 +10,11 @@
 # deeper down are published. The site root `/` returns 404 unless a listed folder provides it,
 # so share links to a page path (e.g. https://<project>.vercel.app/wireframes/home.html).
 #
+# VERCEL_PROJECT_ID must be the project id (prj_..., Project Settings -> General), not its name.
+#
 # The Vercel project must meet two requirements, or every deploy (preview and production) is
-# refused before anything is uploaded:
+# refused before anything is uploaded. After each deploy the job also checks that the URL asks a
+# visitor for a Vercel login, and fails (no URL reported) if it does not:
 #   - Vercel Authentication protects All Deployments (Project Settings -> Deployment Protection
 #     -> Vercel Authentication -> All Deployments), so no URL, production domain included, is
 #     public.

@@ -10,8 +10,11 @@
 # deeper down are published. The site root `/` returns 404 unless a listed folder provides it,
 # so share links to a page path (e.g. https://<project>.vercel.app/wireframes/home.html).
 #
+# VERCEL_PROJECT_ID must be the project id (prj_..., Project Settings -> General), not its name.
+#
 # The Vercel project must meet two requirements, or every deploy (preview and production) is
-# refused before anything is uploaded:
+# refused before anything is uploaded. After each deploy the job also checks that the URL asks a
+# visitor for a Vercel login, and fails (no URL reported) if it does not:
 #   - Vercel Authentication protects All Deployments (Project Settings -> Deployment Protection
 #     -> Vercel Authentication -> All Deployments), so no URL, production domain included, is
 #     public.
@@ -33,8 +36,13 @@
 # Actions tab without pushing a new commit, e.g. after changing the Vercel project settings.
 #
 # deploy-static.yml itself refuses production unless the run is on the repository's default
-# branch and not a pull request, whatever the `if:` below says. If your default branch is not
-# `main`, change both `branches:` and the `if:`.
+# branch and not a pull request, whatever the `if:` below says. Any other event on the default
+# branch passes (push, manual run, schedule...), so only add triggers you want to deploy
+# production. If your default branch is not `main`, change both `branches:` and the `if:`.
+#
+# deploy-static.yml also serializes deploys itself (production queued per repository, previews
+# cancelled per pull request), with a group name of its own, so the `concurrency:` below
+# neither conflicts with it nor is required by it.
 #
 # The `secrets: inherit` below assumes your repo is in the refokus-agency org. Calling from
 # another organization? Swap it for an explicit secrets map: see

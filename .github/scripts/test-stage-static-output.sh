@@ -103,12 +103,14 @@ stub_vercel() {
   cat >"$T/cli/vercel" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$VERCEL_LOG"
+printf '%s\n' "$PWD" >>"$VERCEL_CWD_LOG"
 echo "Vercel CLI progress goes to stderr" >&2
 printf '%s\n' "$VERCEL_STDOUT"
 EOF
   chmod +x "$T/cli/vercel"
-  export VERCEL_BIN="$T/cli/vercel" VERCEL_LOG="$T/vercel.log" VERCEL_STDOUT="$1"
+  export VERCEL_BIN="$T/cli/vercel" VERCEL_LOG="$T/vercel.log" VERCEL_CWD_LOG="$T/vercel.cwd" VERCEL_STDOUT="$1"
   : >"$VERCEL_LOG"
+  : >"$VERCEL_CWD_LOG"
 }
 
 # A stub `curl` for the Vercel API. Logs each URL to $CURL_LOG and the header it was given to
@@ -116,25 +118,32 @@ EOF
 #   /v9/projects/     -> $PROJECT_CODE / $PROJECT_BODY (the project check)
 #   /v7/deployments   -> $LIST_CODE    / $LIST_BODY    (the production pre-check, previews)
 #   /v13/deployments/ -> $GET_CODE     / $GET_BODY     (the target read-back)
-# A code of `fail` makes curl itself fail, as on a network error.
+#   https://*.vercel.app/ -> $PROBE_CODE, redirect to $PROBE_LOCATION (the unauthenticated probe)
+# A code of `fail` makes curl itself fail, as on a network error. A request without -H is also
+# logged to $CURL_NOAUTH_LOG, and -L (following redirects) to $CURL_HEADERS as `followed`.
 stub_curl() {
   mkdir -p "$T/bin"
   cat >"$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-out='' fmt='' url=''
+out='' fmt='' url='' auth=0
+for a in "$@"; do [ "$a" = -H ] && auth=1; done
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift ;;
     -w) fmt=$2; shift ;;
     -H) case "$2" in @*) cat "${2#@}" >>"$CURL_HEADERS" ;; *) echo "header on argv: $2" >>"$CURL_HEADERS" ;; esac; shift ;;
     --retry|--max-time) shift ;;
+    -L|--location) echo "followed redirects" >>"$CURL_HEADERS" ;;
     -*) ;;
     *) url=$1 ;;
   esac
   shift
 done
 printf '%s\n' "$url" >>"$CURL_LOG"
+[ "$auth" -eq 1 ] || printf '%s\n' "$url" >>"$CURL_NOAUTH_LOG"
+loc=''
 case "$url" in
+  https://*.vercel.app/) code=$PROBE_CODE body='' loc=$PROBE_LOCATION ;;
   */v9/projects/*) code=$PROJECT_CODE body=$PROJECT_BODY ;;
   */v7/deployments\?*) code=$LIST_CODE body=$LIST_BODY ;;
   */v13/deployments/*) code=$GET_CODE body=$GET_BODY ;;
@@ -142,16 +151,22 @@ case "$url" in
 esac
 [ "$code" = fail ] && { echo "curl: (6) Could not resolve host" >&2; exit 6; }
 printf '%s' "$body" >"$out"
-[ "$fmt" = '%{http_code}' ] && printf '%s' "$code"
+case "$fmt" in
+  '%{http_code}') printf '%s' "$code" ;;
+  '%{http_code} %{redirect_url}') printf '%s %s' "$code" "$loc" ;;
+esac
 exit 0
 EOF
   chmod +x "$T/bin/curl"
-  export CURL_LOG="$T/curl.log" CURL_HEADERS="$T/curl.headers"
+  export CURL_LOG="$T/curl.log" CURL_HEADERS="$T/curl.headers" CURL_NOAUTH_LOG="$T/curl.noauth"
   # A project this workflow may deploy to: Vercel Authentication on all deployments, no Git link.
   export PROJECT_CODE=200 PROJECT_BODY='{"id":"prj_123","name":"brand-brain","ssoProtection":{"deploymentType":"all"},"link":null}'
   export LIST_CODE=200 LIST_BODY='{"deployments":[{"uid":"dpl_1","target":"production"}]}'
   export GET_CODE=200 GET_BODY='{"uid":"dpl_2","target":null}'
+  # What Vercel Authentication answers a visitor without a login (seen in the first live test).
+  export PROBE_CODE=302 PROBE_LOCATION='https://vercel.com/sso-api?url=https%3A%2F%2Fbrand-brain-abc123.vercel.app%2F&nonce=abc'
   : >"$CURL_LOG"
+  : >"$CURL_NOAUTH_LOG"
   : >"$CURL_HEADERS"
 }
 curl_calls() { grep -c . "$CURL_LOG" 2>/dev/null || true; }
@@ -274,6 +289,75 @@ case_spaces() {
   expect_rc 0
   expect_staged "wireframes/my page.html" "wireframes/sub dir/it's \$here & *.html"
   [ "$(cat "$OUT/static/wireframes/sub dir/it's \$here & *.html")" = odd ]; check "odd name copied" $?
+}
+
+# Names that look like options are just files: they publish, and nothing treats them as flags.
+case_option_like_names() {
+  put "wireframes/-rf" a
+  put "wireframes/--help" b
+  put "wireframes/-n/page.html" c
+  put "wireframes/home.html" home
+  stage . .vercel/output wireframes
+  expect_rc 0
+  expect_staged wireframes/--help wireframes/-n/page.html wireframes/-rf wireframes/home.html
+  says "published: wireframes/--help"
+  [ -f "$REPO/DESIGN.md" ] && [ -d "$REPO/brand-strategy" ]; check "nothing outside the folders touched" $?
+}
+
+# Every README variant: only the folder's own README.md (any case) is left out.
+case_readme_variants() {
+  put "wireframes/readme.md" a
+  put "artifacts/README.MD" b
+  put "site/README.txt" c
+  put "site/Readme.html" d
+  put "site/index.html" e
+  put "site/docs/README.md" f
+  put "wireframes/home.html" home
+  put "artifacts/x.html" x
+  stage . .vercel/output wireframes artifacts site
+  expect_rc 0
+  expect_staged artifacts/x.html site/README.txt site/Readme.html site/docs/README.md site/index.html wireframes/home.html
+  says "excluded (readme): wireframes/readme.md"
+  says "excluded (readme): artifacts/README.MD"
+  says "2 folder README(s)"
+}
+
+# Accented and other non-ASCII names are content: they publish byte for byte, and the log shows
+# them quoted with printf %q, never as raw bytes.
+case_non_ascii_names() {
+  local accented=$'wireframes/presentaci\xc3\xb3n-se\xc3\xb1al.html' upper=$'wireframes/\xc3\x81rea/p\xc3\xa1gina.html' emoji=$'artifacts/caf\xc3\xa9 \xe2\x98\x95.pdf'
+  put "$accented" a
+  put "$upper" b
+  put "$emoji" c
+  put "wireframes/home.html" home
+  stage . .vercel/output wireframes artifacts
+  expect_rc 0
+  expect_staged "$accented" "$upper" "$emoji" wireframes/home.html
+  [ "$(cat "$OUT/static/$upper")" = b ]; check "\xc3\x81 (a 0x81 byte) copied intact" $?
+  never_says "control character"
+  says "published: $(export LC_ALL=C; printf '%q' "$accented")"
+  ! printf '%s' "$ERR" | LC_ALL=C grep -q $'\xc3'; check "no raw non-ASCII byte in the log" $?
+}
+
+# Rule 2: a FIFO or a socket is not published, and the log says so.
+case_special_files() {
+  put "wireframes/home.html" home
+  mkfifo "$REPO/wireframes/pipe"
+  local sock=0
+  if command -v python3 >/dev/null 2>&1 &&
+    python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$REPO/wireframes/sock" 2>/dev/null; then
+    sock=1
+  fi
+  stage . .vercel/output wireframes
+  expect_rc 0
+  expect_staged wireframes/home.html
+  says "excluded (special): wireframes/pipe"
+  if [ "$sock" -eq 1 ]; then
+    says "excluded (special): wireframes/sock"
+    says "2 special file(s)"
+  else
+    echo "    skip: no unix socket (python3 missing)"
+  fi
 }
 
 # Rule 7: a control character in any path, published or excluded, fails the run before any path
@@ -544,6 +628,7 @@ check_env() { # ENVIRONMENT FOLDERS PLATFORM_REF, then the secret names that are
   export VERCEL_TOKEN='' VERCEL_ORG_ID='' VERCEL_PROJECT_ID=''
   local name
   for name in "$@"; do export "$name=value"; done
+  [ -z "$VERCEL_PROJECT_ID" ] || export VERCEL_PROJECT_ID=prj_abc123
 }
 
 case_check_ok() {
@@ -591,6 +676,22 @@ case_check_production_guard() {
   run_step
   expect_rc 1
   says "not the default branch ('unknown')"
+}
+
+# VERCEL_PROJECT_ID is an id (prj_...), never a project name.
+case_check_project_id() {
+  step_script "Check inputs and Vercel secrets"
+  check_env preview wireframes main VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
+  local bad
+  for bad in brand-brain-miggo prj_ 'prj_a b' prj_abc-def 'prj_1&x=y'; do
+    export VERCEL_PROJECT_ID=$bad
+    run_step
+    expect_rc 1
+    says "VERCEL_PROJECT_ID must be a Vercel project id (prj_ followed by letters and digits"
+  done
+  export VERCEL_PROJECT_ID=prj_9fA1b2C3
+  run_step
+  expect_rc 0
 }
 
 # platform-ref is main or a release tag: never a branch or a SHA someone can push to.
@@ -641,10 +742,25 @@ case_stage_step() {
   put "wireframes/home.html" home
   put "artifacts/x.html" x
   step_script "Stage allowlisted folders"
-  export FOLDERS=" wireframes   artifacts " EXCLUDE_READMES=true PLATFORM_REF=main
+  export FOLDERS=" wireframes   artifacts " EXCLUDE_READMES=true PLATFORM_REF=main RUNNER_TEMP="$T/runner"
+  mkdir -p "$RUNNER_TEMP"
+  # The staged output leaves the checkout for a directory that holds nothing else.
+  OUT="$RUNNER_TEMP/deploy-static/.vercel/output"
   run_step
   expect_rc 0
   expect_staged artifacts/x.html wireframes/home.html
+  [ "$OUTPUTS" = "dir=$RUNNER_TEMP/deploy-static" ]; check "dir output (got: $OUTPUTS)" $?
+  [ ! -e "$REPO/.vercel/output" ]; check "no output left in the checkout" $?
+  [ "$(ls -A "$RUNNER_TEMP/deploy-static")" = .vercel ] && [ "$(ls -A "$RUNNER_TEMP/deploy-static/.vercel")" = output ]
+  check "the deploy directory holds only .vercel/output" $?
+  # A leftover from an earlier run in the same directory is replaced, not merged into.
+  put "wireframes/new.html" new
+  mkdir -p "$RUNNER_TEMP/deploy-static/vercel.json"
+  run_step
+  expect_rc 0
+  expect_staged artifacts/x.html wireframes/home.html wireframes/new.html
+  [ ! -e "$RUNNER_TEMP/deploy-static/vercel.json" ]; check "leftovers in the deploy directory removed" $?
+  rm -f "$REPO/wireframes/new.html"
   export EXCLUDE_READMES=false
   run_step
   expect_rc 0
@@ -675,13 +791,30 @@ case_stage_step() {
 
 case_stage_step_old_platform_ref() {
   step_script "Stage allowlisted folders"
-  export FOLDERS=wireframes EXCLUDE_READMES=true PLATFORM_REF=v2.1.0
+  export FOLDERS=wireframes EXCLUDE_READMES=true PLATFORM_REF=v2.1.0 RUNNER_TEMP="$T/runner"
   run_step
   expect_rc 1
   says "is missing at platform-ref 'v2.1.0'"
 }
 
-deploy_env() { export ENVIRONMENT=$1 VERCEL_TOKEN=tok VERCEL_ORG_ID=team_abc VERCEL_PROJECT_ID=prj; }
+# The deploy runs from the directory the staging step made: .vercel/output and nothing else. The
+# checkout ($REPO) gets files that would steer the CLI if it ran there.
+deploy_env() {
+  export ENVIRONMENT=$1 VERCEL_TOKEN=tok VERCEL_ORG_ID=team_abc VERCEL_PROJECT_ID=prj_123
+  export DEPLOY_DIR="$T/runner/deploy-static"
+  mkdir -p "$DEPLOY_DIR/.vercel/output/static"
+  printf '{"version":3}\n' >"$DEPLOY_DIR/.vercel/output/config.json"
+  put "vercel.json" '{"outputDirectory":"."}'
+  put ".vercel/project.json" '{"projectId":"prj_other","orgId":"team_other"}'
+  put ".vercelignore" ""
+}
+expect_cli_outside_checkout() {
+  local cwd
+  cwd=$(cat "$VERCEL_CWD_LOG")
+  [ "$cwd" = "$(cd "$DEPLOY_DIR" && pwd)" ]; check "the CLI runs in the deploy directory (got: $cwd)" $?
+  case "$cwd" in "$REPO"|"$REPO"/*) false ;; *) true ;; esac
+  check "the CLI does not run in the checkout (got: $cwd)" $?
+}
 
 case_deploy_preview() {
   step_script "Vercel deploy"
@@ -695,11 +828,15 @@ case_deploy_preview() {
   [ "$calls" = "deploy --prebuilt --environment preview" ]
   check "preview: explicit --environment preview, no --prod (got: $calls)" $?
   [ "$OUTPUTS" = "url=https://brand-brain-abc123.vercel.app" ]; check "url output (got: $OUTPUTS)" $?
-  # The target is read back for the deployment the CLI reported.
-  expect_curl_calls 1
+  expect_cli_outside_checkout
+  # The target is read back for the deployment the CLI reported, then the URL is probed.
+  expect_curl_calls 2
   grep -qxF "https://api.vercel.com/v13/deployments/brand-brain-abc123.vercel.app?teamId=team_abc" "$CURL_LOG"
   local rc=$?
   check "read back brand-brain-abc123.vercel.app (got: $(cat "$CURL_LOG"))" "$rc"
+  [ "$(cat "$CURL_NOAUTH_LOG")" = "https://brand-brain-abc123.vercel.app/" ]
+  check "probed the URL without a token (got: $(cat "$CURL_NOAUTH_LOG"))" $?
+  says "Protected: an unauthenticated request got HTTP 302 -> https://vercel.com/sso-api?"
   token_kept_out_of_argv
   ! grep -qw -- 'tok' "$VERCEL_LOG"; check "token not on the vercel command line (got: $calls)" $?
 }
@@ -742,7 +879,7 @@ case_deploy_preview_readback_error() {
     export GET_CODE=$code
     run_step
     expect_rc 1
-    says "Could not confirm that https://brand-brain-abc123.vercel.app is a preview"
+    says "Could not confirm that https://brand-brain-abc123.vercel.app is a preview deployment"
     [ -z "$OUTPUTS" ]; check "no url output on HTTP $code (got: $OUTPUTS)" $?
   done
   # Not JSON, or JSON without a `target` key (an empty or error body), confirms nothing.
@@ -761,13 +898,96 @@ case_deploy_production() {
   step_script "Vercel deploy"
   stub_vercel "https://brand-brain-abc123.vercel.app"
   stub_curl
+  export GET_BODY='{"uid":"dpl_2","target":"production"}'
   deploy_env production
   run_step
   expect_rc 0
   local calls
   calls=$(cat "$VERCEL_LOG")
   [ "$calls" = "deploy --prebuilt --prod" ]; check "production: --prod (got: $calls)" $?
-  expect_curl_calls 0
+  expect_cli_outside_checkout
+  # Production reads its target back too, then probes the URL.
+  expect_curl_calls 2
+  [ "$OUTPUTS" = "url=https://brand-brain-abc123.vercel.app" ]; check "url output (got: $OUTPUTS)" $?
+}
+
+case_deploy_production_readback() {
+  step_script "Vercel deploy"
+  stub_vercel "https://brand-brain-abc123.vercel.app"
+  deploy_env production
+  local body
+  for body in '{"uid":"dpl_2","target":null}' '{"uid":"dpl_2","target":"preview"}' '{"uid":"dpl_2","target":"staging"}' '{}' 'not json'; do
+    stub_curl
+    export GET_BODY=$body
+    run_step
+    expect_rc 1
+    says "was deployed with --prod but Vercel reports target"
+    [ -z "$OUTPUTS" ]; check "no url output for body '$body' (got: $OUTPUTS)" $?
+  done
+  stub_curl
+  export GET_CODE=500
+  run_step
+  expect_rc 1
+  says "Could not confirm that https://brand-brain-abc123.vercel.app is a production deployment"
+}
+
+# After the deploy, a visitor without a login must hit a login wall: 401/403, or a redirect to
+# Vercel's SSO or login. Anything else fails the job with no url output (so no PR comment, and the
+# GitHub deployment is recorded as failed).
+case_deploy_protection_probe() {
+  step_script "Vercel deploy"
+  stub_vercel "https://brand-brain-abc123.vercel.app"
+  local env case_
+  for env in preview production; do
+    deploy_env "$env"
+    # Protected.
+    for case_ in "401|" "403|" "302|https://vercel.com/sso-api?url=x" "307|https://vercel.com/login?next=%2Fsso-api" "302|https://vercel.com/login"; do
+      stub_curl
+      export PROBE_CODE=${case_%%|*} PROBE_LOCATION=${case_#*|}
+      [ "$env" = production ] && export GET_BODY='{"uid":"dpl_2","target":"production"}'
+      run_step
+      expect_rc 0
+      [ "$OUTPUTS" = "url=https://brand-brain-abc123.vercel.app" ]; check "$env, probe $case_: url output (got: $OUTPUTS)" $?
+    done
+    # Not protected.
+    for case_ in "200|" "404|" "500|" "302|https://brand-brain-abc123.vercel.app/wireframes/" "302|https://evil.example/vercel.com/sso-api" "302|https://vercel.com.evil.example/sso-api" "302|http://vercel.com/sso-api" "302|"; do
+      stub_curl
+      export PROBE_CODE=${case_%%|*} PROBE_LOCATION=${case_#*|}
+      [ "$env" = production ] && export GET_BODY='{"uid":"dpl_2","target":"production"}'
+      run_step
+      expect_rc 1
+      says "::error::https://brand-brain-abc123.vercel.app is LIVE and NOT protected: a visitor without a Vercel login got HTTP ${case_%%|*}"
+      says "Delete this deployment now in the Vercel dashboard"
+      [ -z "$OUTPUTS" ]; check "$env, probe $case_: no url output (got: $OUTPUTS)" $?
+    done
+    # Unreachable: also no url, with its own message.
+    stub_curl
+    export PROBE_CODE=fail
+    [ "$env" = production ] && export GET_BODY='{"uid":"dpl_2","target":"production"}'
+    run_step
+    expect_rc 1
+    says "Could not reach https://brand-brain-abc123.vercel.app without a login"
+    [ -z "$OUTPUTS" ]; check "$env, probe unreachable: no url output (got: $OUTPUTS)" $?
+  done
+  ! grep -q 'followed redirects' "$CURL_HEADERS"; check "the probe never follows redirects" $?
+}
+
+# Without a staged output, or with anything else in the deploy directory, the CLI never runs.
+case_deploy_dir_guard() {
+  step_script "Vercel deploy"
+  stub_vercel "https://brand-brain-abc123.vercel.app"
+  stub_curl
+  deploy_env preview
+  export DEPLOY_DIR=""
+  run_step
+  expect_rc 1
+  says "The staged output is missing"
+  deploy_env preview
+  put "../runner/deploy-static/vercel.json" '{}'
+  run_step
+  expect_rc 1
+  says "holds more than .vercel/output"
+  [ ! -s "$VERCEL_LOG" ]; check "the CLI never ran" $?
 }
 
 # The CLI gets the token from the step's env, never from argv.
@@ -775,6 +995,67 @@ case_deploy_token_from_env() {
   [ "$(yq '.jobs.deploy.steps[] | select(.name == "Vercel deploy") | .env.VERCEL_TOKEN' "$WF")" = '${{ secrets.VERCEL_TOKEN }}' ]
   check "VERCEL_TOKEN set in the deploy step's env" $?
   ! yq '.jobs.deploy.steps[] | .run // ""' "$WF" | grep -qE -- '--token'; check "no --token flag anywhere" $?
+  local step
+  for step in "Install the Vercel CLI" "Vercel deploy"; do
+    [ "$(yq ".jobs.deploy.steps[] | select(.name == \"$step\") | .env.VERCEL_TELEMETRY_DISABLED" "$WF")" = 1 ]
+    check "telemetry disabled in '$step'" $?
+  done
+}
+
+# Job-level concurrency: production queues per repository, previews cancel older runs of the
+# same pull request, and the group cannot collide with a caller's own workflow-level group.
+case_concurrency() {
+  local group cancel
+  group=$(yq '.jobs.deploy.concurrency.group' "$WF")
+  cancel=$(yq '.jobs.deploy.concurrency.cancel-in-progress' "$WF")
+  case "$group" in refokus-platform-deploy-static-*) true ;; *) false ;; esac
+  check "group has a prefix of its own (got: $group)" $?
+  printf '%s' "$group" | grep -qF 'github.repository'; check "group is per repository" $?
+  printf '%s' "$group" | grep -qF "inputs.environment == 'production' && 'production'"; check "one production group per repository" $?
+  printf '%s' "$group" | grep -qF 'github.event.pull_request.number || github.ref'; check "previews grouped per pull request or ref" $?
+  [ "$cancel" = "\${{ inputs.environment != 'production' }}" ]; check "production never cancelled, previews are (got: $cancel)" $?
+  ! grep -rqE 'group: *refokus-platform-deploy-static' "$ROOT/examples"; check "no example uses the reusable's prefix" $?
+}
+
+# The Start GitHub deployment step, run in node with a stub core: when github-deployment.cjs
+# cannot be loaded, a preview fails and production only warns.
+case_start_deployment_missing_script() {
+  command -v node >/dev/null 2>&1 || { echo "    skip: node not installed"; return; }
+  yq '.jobs.deploy.steps[] | select(.name == "Start GitHub deployment") | .with.script' "$WF" >"$T/start.js"
+  cat >"$T/run-script.js" <<'EOF'
+// Runs a github-script body the way actions/github-script does: an async function with
+// require (resolved from the working directory), github, context and core.
+const fs = require('fs');
+const path = require('path');
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+const calls = { failed: [], warnings: [], started: 0 };
+const core = {
+  setFailed: (m) => calls.failed.push(String(m)),
+  warning: (m) => calls.warnings.push(String(m)),
+  info: () => {},
+};
+const req = (p) => require(p.startsWith('.') ? path.resolve(process.cwd(), p) : p);
+const body = fs.readFileSync(process.argv[2], 'utf8');
+new AsyncFunction('require', 'github', 'context', 'core', body)(req, {}, {}, core)
+  .then(() => { globalThis.__started && (calls.started = globalThis.__started); console.log(JSON.stringify(calls)); })
+  .catch((e) => { console.log(JSON.stringify({ threw: String(e) })); process.exit(1); });
+EOF
+  local out
+  # No .platform checkout at all.
+  out=$(cd "$REPO" && ENVIRONMENT=preview node "$T/run-script.js" "$T/start.js")
+  printf '%s' "$out" | grep -qF '"failed":["Could not load github-deployment.cjs from platform-ref'
+  check "preview fails when the script is missing (got: $out)" $?
+  printf '%s' "$out" | grep -qF '"warnings":[]'; check "preview does not just warn (got: $out)" $?
+  out=$(cd "$REPO" && ENVIRONMENT=production node "$T/run-script.js" "$T/start.js")
+  printf '%s' "$out" | grep -qF '"failed":[]'; check "production does not fail (got: $out)" $?
+  printf '%s' "$out" | grep -qF '"warnings":["Could not load github-deployment.cjs from platform-ref'
+  check "production warns when the script is missing (got: $out)" $?
+  # With the script present, start() is called.
+  mkdir -p "$REPO/.platform/.github/scripts"
+  printf 'exports.start = async () => { globalThis.__started = (globalThis.__started || 0) + 1; };
+'     >"$REPO/.platform/.github/scripts/github-deployment.cjs"
+  out=$(cd "$REPO" && ENVIRONMENT=preview node "$T/run-script.js" "$T/start.js")
+  printf '%s' "$out" | grep -qF '"failed":[],"warnings":[],"started":1'; check "start() runs when the script loads (got: $out)" $?
 }
 
 # --- the Vercel project check -----------------------------------------------------------------
@@ -926,6 +1207,21 @@ case_project_git_connected() {
   says "connected to a Git repository (gitlab)"
 }
 
+# Vercel leaves `link` out of an unlinked project (@vercel/sdk types it optional, not nullable,
+# unlike ssoProtection), so an absent key is "not connected", like null.
+case_project_link_absent() {
+  step_script "$PROJECT_STEP"
+  local env
+  for env in preview production; do
+    stub_curl
+    export PROJECT_BODY='{"id":"prj_123","name":"brand-brain","ssoProtection":{"deploymentType":"all"}}'
+    precheck_env "$env"
+    run_step
+    expect_rc 0
+    says "is not connected to Git"
+  done
+}
+
 # The project can't be read: refuse, preview and production alike.
 case_project_api_error() {
   step_script "$PROJECT_STEP"
@@ -957,11 +1253,15 @@ case_precheck_bad_ids() {
   step_script "$PROJECT_STEP"
   stub_curl
   precheck_env
-  export VERCEL_PROJECT_ID='prj_1&target=preview'
-  run_step
-  expect_rc 1
-  says "VERCEL_PROJECT_ID is not a Vercel id"
-  expect_curl_calls 0
+  local bad
+  for bad in 'prj_1&target=preview' brand-brain-miggo prj_ 'prj_abc-def' PRJ_abc; do
+    stub_curl
+    export VERCEL_PROJECT_ID=$bad
+    run_step
+    expect_rc 1
+    says "VERCEL_PROJECT_ID is not a Vercel project id (prj_...)"
+    expect_curl_calls 0
+  done
 }
 
 # The project check runs for every environment, and before the GitHub deployment and the deploy.
@@ -1083,16 +1383,20 @@ case_deploy_bad_url() {
 # --- runner ----------------------------------------------------------------------------------
 
 ALL=(allowlist any_folders dotfiles symlinks symlinked_folder readmes keep_readmes spaces
+  option_like_names readme_variants non_ascii_names special_files
   invalid_folders no_folders missing_folder empty_output wipes_previous unreadable_folder
   copy_fails_keeps_output duplicate_folder
   out_dir_is_root out_dir_outside_repo usage no_inline_expressions only_prebuilt_deploy contract
-  summary check_ok check_production_guard check_platform_ref check_missing_secrets check_bad_inputs
+  summary check_ok check_production_guard check_project_id check_platform_ref check_missing_secrets
+  check_bad_inputs
   stage_step stage_step_old_platform_ref control_chars
   deploy_preview deploy_preview_personal_scope deploy_preview_became_production
-  deploy_preview_readback_error deploy_production deploy_token_from_env deploy_bad_url
+  deploy_preview_readback_error deploy_production deploy_production_readback
+  deploy_protection_probe deploy_dir_guard deploy_token_from_env deploy_bad_url concurrency
+  start_deployment_missing_script
   precheck_has_production precheck_personal_scope precheck_production precheck_no_production
   precheck_api_error project_not_all_deployments project_sso_off project_git_connected
-  project_api_error precheck_bad_ids precheck_wiring
+  project_link_absent project_api_error precheck_bad_ids precheck_wiring
   install_step install_step_old_platform_ref install_step_no_secrets cli_lockfile)
 [ $# -gt 0 ] && ALL=("$@")
 
