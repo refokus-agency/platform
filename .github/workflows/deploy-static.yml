@@ -214,7 +214,7 @@ jobs:
       # publish to without leaking anything (all fail closed: an unknown answer refuses):
       #   - Vercel Authentication on all deployments (ssoProtection.deploymentType == "all"), so
       #     no URL, production domain included, serves the client's content to the public.
-      #   - Not connected to Git (`link` unset): Vercel's Git integration would deploy the whole
+      #   - Not connected to Git (`link` absent or null): Vercel's Git integration would deploy the whole
       #     repository on every push and bypass the folder allowlist.
       #   - For a preview, a READY production deployment. Vercel makes a project's first deployment
       #     production even without --prod, so a preview to a never-deployed project would go live
@@ -256,6 +256,11 @@ jobs:
             echo "::error::Deploy refused: Vercel Authentication does not protect all deployments of this project (ssoProtection.deploymentType is '$sso', needs 'all'), so its content could be served to anyone with the URL. In the Vercel dashboard, open the project -> Settings -> Deployment Protection, turn Vercel Authentication on and set it to All Deployments, save, then re-run this job."
             failed=1
           fi
+          # An absent `link` and `link: null` both mean "not connected". The API leaves the key out
+          # of an unlinked project: @vercel/sdk's GetProject schema types it optional, not nullable
+          # (esm/models/getprojectresponsebody.js: `link: types.optional(...)`, while
+          # `ssoProtection: z.nullable(...).optional()`). Requiring the key would refuse every
+          # unlinked project. The body is already known to be an object with an `id`.
           link=$(jq -r 'if .link == null then "" else (.link.type? // "unknown") end' "$body" 2>/dev/null) || link=unreadable
           if [ -n "$link" ]; then
             echo "::error::Deploy refused: the Vercel project is connected to a Git repository ($link). Vercel's Git integration deploys the whole repository on every push, bypassing the folder allowlist. In the Vercel dashboard, open the project -> Settings -> Git and click Disconnect, then re-run this job."
