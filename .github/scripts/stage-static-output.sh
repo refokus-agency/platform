@@ -17,7 +17,8 @@
 #      starting with `.` or `-`. No `/`, so no `..`, no absolute path and no nested path. A listed name
 #      that is not a real directory (missing, a file or a symlink) is an error, so a renamed or
 #      mistyped folder fails the deploy instead of publishing a site without it.
-#   2. Only regular files under those folders are published, at any depth.
+#   2. Only regular files under those folders are published, at any depth. Anything else that is
+#      not a folder (a FIFO, a socket, a device) is left out and listed as `special`.
 #   3. A file or folder whose name starts with `.` is left out, at any depth, and a dot-folder is
 #      not descended into (.DS_Store, .gitkeep, .drafts/).
 #   4. Symlinks are left out and never followed: they are the one way an allowlist can still
@@ -27,10 +28,11 @@
 #      deeper down belongs to the content next to it and is published.
 #   6. At least one file must be published. An empty output would replace the live site with
 #      nothing on a production deploy, so zero files is an error, not an empty deploy.
-#   7. No path, published or excluded, may contain a control character (a newline, a tab, an
-#      escape...). Such a name would break the one-path-per-line listing below and could forge
-#      lines in the log, so it fails the run before any path is printed. The name is reported
-#      quoted with printf %q, never raw.
+#   7. No path, published or excluded, may contain a control character (a byte 0x01-0x1f or
+#      0x7f: a newline, a tab, an escape...). Such a name would break the one-path-per-line
+#      listing below and could forge lines in the log, so it fails the run before any path is
+#      printed. Other names, accented or any other non-ASCII ones included, are published; every
+#      path that is not plain printable ASCII is printed quoted with printf %q, never raw.
 #
 # Prints each published path on stdout, then each excluded path with its reason, then a count.
 # Exit codes: 0 staged at least one file; 1 a listed folder is not a real directory, a folder
@@ -141,16 +143,26 @@ walk() { # <out-file> <find args>...
 
 INCLUDED=()
 EXCLUDED=()  # "<reason> <path>"
-n_dotfile=0 n_symlink=0 n_readme=0
+n_dotfile=0 n_symlink=0 n_readme=0 n_special=0
 NOT_FOLDERS=0
 BAD_NAMES=0
 
-# Rule 7. Called on every path the walks return, before anything prints one.
+# Rule 7. Both functions compare bytes in the C locale, whatever the runner's locale is: there
+# [[:cntrl:]] is exactly 0x01-0x1f and 0x7f, and every byte of a UTF-8 letter (accents
+# included) is outside it.
+# Called on every path the walks return, before anything prints one.
 check_name() { # <path>
+  local LC_ALL=C
   if [[ "$1" == *[[:cntrl:]]* ]]; then
-    echo "::error::A path contains a control character (newline, tab...): $(printf '%q' "$1"). Rename it: such names cannot be listed or published safely." >&2
+    echo "::error::A path contains a control character (newline, tab...): $(show "$1"). Rename it: such names cannot be listed or published safely." >&2
     BAD_NAMES=$((BAD_NAMES + 1))
   fi
+}
+# A path as it is printed: raw when it is plain printable ASCII, else quoted with printf %q
+# ($'caf\303\251.html'), so no byte of a name reaches the log uninterpreted.
+show() { # <path>
+  local LC_ALL=C
+  if [[ "$1" == *[!\ -~]* ]]; then printf '%q' "$1"; else printf '%s' "$1"; fi
 }
 
 # Case-insensitive match for rule 5: the Linux runner treats README.md and readme.md as two files.
@@ -185,6 +197,14 @@ for folder in "${FOLDERS[@]}"; do
     n_symlink=$((n_symlink + 1))
   done <"$WORK/symlinks"
 
+  # Rule 2: anything that is not a file, a folder or a symlink (FIFO, socket, device).
+  walk "$WORK/special" "$folder" -mindepth 1 -name '.*' -prune -o ! -type f ! -type d ! -type l -print0
+  while IFS= read -r -d '' path; do
+    check_name "$path"
+    EXCLUDED+=("special $path")
+    n_special=$((n_special + 1))
+  done <"$WORK/special"
+
   walk "$WORK/files" "$folder" -mindepth 1 -name '.*' -prune -o -type f -print0  # rules 2 and 5
   while IFS= read -r -d '' path; do
     check_name "$path"
@@ -212,9 +232,9 @@ if [ "$NOT_FOLDERS" -gt 0 ]; then
 fi
 if [ "${#INCLUDED[@]}" -eq 0 ]; then
   for entry in ${EXCLUDED[@]+"${EXCLUDED[@]}"}; do
-    echo "excluded (${entry%% *}): ${entry#* }"
+    echo "excluded (${entry%% *}): $(show "${entry#* }")"
   done
-  echo "::error::No files to publish in: ${FOLDERS[*]}. Every file there is excluded (dotfiles, symlinks, folder READMEs) or the folders are empty. Deploying an empty output would replace the site with nothing, so nothing was staged." >&2
+  echo "::error::No files to publish in: ${FOLDERS[*]}. Every file there is excluded (dotfiles, symlinks, folder READMEs, special files) or the folders are empty. Deploying an empty output would replace the site with nothing, so nothing was staged." >&2
   exit 1
 fi
 
@@ -247,10 +267,10 @@ STAGE=""
 OLD=""
 
 for path in ${INCLUDED[@]+"${INCLUDED[@]}"}; do
-  echo "published: $path"
+  echo "published: $(show "$path")"
 done
 for entry in ${EXCLUDED[@]+"${EXCLUDED[@]}"}; do
-  echo "excluded (${entry%% *}): ${entry#* }"
+  echo "excluded (${entry%% *}): $(show "${entry#* }")"
 done
 
-echo "Staged ${#INCLUDED[@]} file(s) from: ${FOLDERS[*]}. Excluded $((n_dotfile + n_symlink + n_readme)): $n_dotfile dotfile(s), $n_symlink symlink(s), $n_readme folder README(s)."
+echo "Staged ${#INCLUDED[@]} file(s) from: ${FOLDERS[*]}. Excluded $((n_dotfile + n_symlink + n_readme + n_special)): $n_dotfile dotfile(s), $n_symlink symlink(s), $n_readme folder README(s), $n_special special file(s)."
