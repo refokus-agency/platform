@@ -1,9 +1,10 @@
 name: Script tests
 
 # Runs the tests of the scripts under .github/scripts that the reusables execute in
-# consumer repos. Those scripts are fetched from `platform-ref` (default `main`) at run
-# time, so a bug merged here reaches every caller without a release — this is the gate
-# that stops it first.
+# consumer repos. Current releases load them from the commit the caller's `uses:` line
+# resolved to, so a bug merged here reaches those callers with the next release. Callers
+# on v1, or on a v2 tag from before that change, still load them from `main` by default,
+# so it reaches them without one. This is the gate that stops it first.
 #
 # Every test stubs the GitHub and Vercel APIs: nothing here needs a token or the network. The
 # real Vercel CLI install is checked by vercel-cli.yml, only when its lockfile changes.

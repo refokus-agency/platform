@@ -31,10 +31,12 @@ on:
         type: string
         default: 'latest'
       platform-ref:
-        description: Ref of the platform repo to checkout for composite actions.
+        description: |
+          Deprecated and ignored: platform is checked out at the commit your `uses:` line
+          resolved to. Passing it logs a warning. Remove the input; v3 drops it.
         required: false
         type: string
-        default: main
+        default: ''
       semantic-release-version:
         description: |
           Version of semantic-release to install (passed to cycjimmy/semantic-release-action).
@@ -119,6 +121,11 @@ jobs:
     env:
       RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
     steps:
+      - name: Warn that platform-ref is ignored
+        if: inputs.platform-ref != ''
+        run: |
+          echo "::warning::platform-ref is ignored: platform is checked out at the commit your uses: line resolved to. Remove the input; v3 drops it."
+
       - name: Validate inputs
         run: |
           case '${{ inputs.registry }}' in
@@ -153,9 +160,12 @@ jobs:
       - name: Checkout platform repo (for composite actions)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: refokus-agency/platform
-          ref: ${{ inputs.platform-ref }}
+          # The commit the caller's `uses:` resolved to: the composite action comes from the same
+          # commit as this YAML. In a reusable, job.workflow_* describe the reusable, not the caller.
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .platform
+          persist-credentials: false
 
       - name: Configure npm for GitHub Packages
         if: inputs.registry == 'github-packages'
