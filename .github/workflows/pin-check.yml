@@ -29,7 +29,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Nothing here talks to git over the network. Don't leave a token in .git/config.
+          # Nothing here talks to git over the network. Don't leave a token on disk for git.
           persist-credentials: false
 
       # Runs before the real check: if the gate itself is broken, a green run on the
