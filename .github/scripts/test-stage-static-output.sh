@@ -624,7 +624,27 @@ case_contract() {
   [ "$(yq '.on.workflow_call.secrets | keys | length' "$WF")" -eq 3 ]; check "exactly three secrets declared" $?
   [ "$(yq '[.on.workflow_call.inputs[] | select(.required != false)] | length' "$WF")" -eq 0 ]; check "every input is required: false" $?
   [ "$(yq '.on.workflow_call.inputs | has("vercel-version")' "$WF")" = false ]; check "no vercel-version input: the lockfile pins the CLI" $?
-  [ "$(yq '.on.workflow_call.inputs.platform-ref.default' "$WF")" = main ]; check "platform-ref defaults to main" $?
+  # Still declared, so a caller passing it does not fail with "Invalid input"; ignored otherwise.
+  [ "$(yq '.on.workflow_call.inputs.platform-ref.default' "$WF")" = "" ]; check "platform-ref defaults to ''" $?
+  # Every reusable checks platform out at the commit the caller's `uses:` resolved to, without
+  # persisting the token. The count catches a removed checkout; code-review has two (context
+  # script and guard script).
+  local entry name want_n file got co='[.jobs[].steps[] | select(.with.path == ".platform")]'
+  for entry in "ci 1" "deploy 1" "release 1" "deploy-static 1" "code-review 2"; do
+    read -r name want_n <<<"$entry"
+    file="$ROOT/.github/workflows/$name.yml"
+    got=$(yq "$co | length" "$file")
+    [ "$got" = "$want_n" ]; check "$name.yml has $want_n .platform checkout(s) (got: $got)" $?
+    got=$(yq "$co | .[].with.repository" "$file" | sort -u)
+    [ "$got" = '${{ job.workflow_repository }}' ]; check "$name.yml .platform repository is job.workflow_repository (got: $got)" $?
+    got=$(yq "$co | .[].with.ref" "$file" | sort -u)
+    [ "$got" = '${{ job.workflow_sha }}' ]; check "$name.yml .platform ref is job.workflow_sha (got: $got)" $?
+    got=$(yq "$co | .[].with.persist-credentials" "$file" | sort -u)
+    [ "$got" = false ]; check "$name.yml .platform checkout does not persist credentials (got: $got)" $?
+  done
+  local others
+  others=$(yq '.jobs.deploy.steps[] | select(.name != "Warn that platform-ref is ignored")' "$WF")
+  ! grep -qF 'platform-ref' <<<"$others"; check "no step but the warning reads platform-ref" $?
   [ "$(yq '.on.workflow_call.inputs.exclude-readmes.default' "$WF")" = true ]; check "exclude-readmes defaults to true" $?
   [ "$(yq '.jobs.deploy | has("permissions")' "$WF")" = false ]; check "no job-level permissions block" $?
   [ "$(yq '.on.workflow_call.outputs.url.value' "$WF")" = '${{ jobs.deploy.outputs.url }}' ]; check "url output wired" $?
@@ -679,9 +699,44 @@ case_summary() {
   unset NOTHING_TO_PUBLISH
 }
 
-check_env() { # ENVIRONMENT FOLDERS PLATFORM_REF, then the secret names that are set
-  export ENVIRONMENT=$1 FOLDERS=$2 PLATFORM_REF=$3
-  shift 3
+# platform-ref is ignored: a caller that still passes it runs, and is told to remove it. The step
+# runs only when the input is set, so a caller that dropped it sees a skipped step, and its run:
+# never reads the value. All five reusables carry the same step, first in the job that checks
+# platform out, before any check can fail the job.
+case_warn_platform_ref() {
+  local name="Warn that platform-ref is ignored"
+  local text="::warning::platform-ref is ignored: platform is checked out at the commit your uses: line resolved to. Remove the input; v3 drops it."
+  local sel='.jobs[].steps[] | select(.name == "Warn that platform-ref is ignored")'
+  local wf file got want=''
+  for wf in ci deploy deploy-static release code-review; do
+    file="$ROOT/.github/workflows/$wf.yml"
+    got=$(yq "[$sel] | length" "$file")
+    [ "$got" = 1 ]; check "$wf.yml has one warning step (got: $got)" $?
+    got=$(yq '[.jobs[] | select(.steps | any_c(.with.path == ".platform")) | .steps[0].name] | .[]' "$file" | sort -u)
+    [ "$got" = "$name" ]; check "$wf.yml: the warning is the first step of the job (got: $got)" $?
+    got=$(yq "$sel | .if" "$file" | sed -e 's/^\${{ *//' -e 's/ *}}$//')
+    [ "$got" = "inputs.platform-ref != ''" ]; check "$wf.yml: the warning runs only when platform-ref is set (got: $got)" $?
+    got=$(yq "$sel | has(\"env\")" "$file")
+    [ "$got" = false ]; check "$wf.yml: the warning step has no env (got: $got)" $?
+    # Read first: under pipefail, `! yq | grep -q` passes when grep's early exit kills yq.
+    got=$(yq "$sel | .run" "$file")
+    grep -qF -- "$text" <<<"$got"; check "$wf.yml: the warning step prints the warning (got: $got)" $?
+    ! grep -qF '${{' <<<"$got"; check "$wf.yml: the warning step does not interpolate into run: (got: $got)" $?
+    # Comments above the step differ per workflow; the step itself must not.
+    got=$(yq "$sel | ... comments = \"\"" "$file")
+    [ -n "$want" ] || want=$got
+    [ "$got" = "$want" ]; check "$wf.yml has the same warning step as ci.yml (got: $got)" $?
+  done
+  # The body prints the warning as a workflow command.
+  step_script "$name"
+  run_step
+  expect_rc 0
+  says "$text"
+}
+
+check_env() { # ENVIRONMENT FOLDERS, then the secret names that are set
+  export ENVIRONMENT=$1 FOLDERS=$2
+  shift 2
   # A push to the default branch unless a case says otherwise.
   export EVENT_NAME=push REF=refs/heads/main DEFAULT_BRANCH=main
   export VERCEL_TOKEN='' VERCEL_ORG_ID='' VERCEL_PROJECT_ID=''
@@ -692,12 +747,12 @@ check_env() { # ENVIRONMENT FOLDERS PLATFORM_REF, then the secret names that are
 
 case_check_ok() {
   step_script "Check inputs and Vercel secrets"
-  check_env production "wireframes artifacts" main VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
+  check_env production "wireframes artifacts" VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
   run_step
   expect_rc 0
   never_says "::error::"
   # A preview runs from a pull request on any branch.
-  check_env preview wireframes main VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
+  check_env preview wireframes VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
   export EVENT_NAME=pull_request REF=refs/pull/7/merge
   run_step
   expect_rc 0
@@ -707,7 +762,7 @@ case_check_ok() {
 # Production only from the default branch, whatever the caller's `if:` says.
 case_check_production_guard() {
   step_script "Check inputs and Vercel secrets"
-  check_env production wireframes main VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
+  check_env production wireframes VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
   local event
   for event in pull_request pull_request_target; do
     export EVENT_NAME=$event REF=refs/heads/main
@@ -745,7 +800,7 @@ case_check_production_guard() {
 # VERCEL_PROJECT_ID is an id (prj_...), never a project name.
 case_check_project_id() {
   step_script "Check inputs and Vercel secrets"
-  check_env preview wireframes main VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
+  check_env preview wireframes VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
   local bad
   for bad in brand-brain-miggo prj_ 'prj_a b' prj_abc-def 'prj_1&x=y'; do
     export VERCEL_PROJECT_ID=$bad
@@ -758,27 +813,9 @@ case_check_project_id() {
   expect_rc 0
 }
 
-# platform-ref is main or a release tag: never a branch or a SHA someone can push to.
-case_check_platform_ref() {
-  step_script "Check inputs and Vercel secrets"
-  local ref
-  for ref in main v2 v2.3 v2.3.0 v10.0.12; do
-    check_env preview wireframes "$ref" VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
-    run_step
-    expect_rc 0
-    never_says "::error::"
-  done
-  for ref in "" feat/deploy-static mainx v2.3.0.1 2.3.0 V2 v2.x refs/heads/main 3d3c42e5aac5ba805825da76410c181273ba90b1 'main;id' $'main\nv2'; do
-    check_env preview wireframes "$ref" VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
-    run_step
-    expect_rc 1
-    says "platform-ref must be main or a release tag"
-  done
-}
-
 case_check_missing_secrets() {
   step_script "Check inputs and Vercel secrets"
-  check_env preview wireframes main VERCEL_TOKEN
+  check_env preview wireframes VERCEL_TOKEN
   run_step
   expect_rc 1
   says "::error::Missing secret(s): VERCEL_ORG_ID VERCEL_PROJECT_ID."
@@ -786,13 +823,12 @@ case_check_missing_secrets() {
 
 case_check_bad_inputs() {
   step_script "Check inputs and Vercel secrets"
-  check_env stage "  " latest VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
+  check_env stage "  " VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
   run_step
   expect_rc 1
   says "environment must be preview or production (got: 'stage')"
-  says "platform-ref must be main or a release tag such as v2, v2.3 or v2.3.0 (got: 'latest')"
   says "folders is empty"
-  check_env "" wireframes main VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
+  check_env "" wireframes VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
   run_step
   expect_rc 1
   says "environment must be preview or production (got: '')"
@@ -806,7 +842,7 @@ case_stage_step() {
   put "wireframes/home.html" home
   put "artifacts/x.html" x
   step_script "Stage allowlisted folders"
-  export FOLDERS=" wireframes   artifacts " EXCLUDE_READMES=true PLATFORM_REF=main RUNNER_TEMP="$T/runner"
+  export FOLDERS=" wireframes   artifacts " EXCLUDE_READMES=true RUNNER_TEMP="$T/runner"
   mkdir -p "$RUNNER_TEMP"
   # The staged output leaves the checkout for a directory that holds nothing else.
   OUT="$RUNNER_TEMP/deploy-static/.vercel/output"
@@ -860,7 +896,7 @@ case_stage_step_empty() {
   put "wireframes/README.md" doc
   put "artifacts/README.md" doc
   step_script "Stage allowlisted folders"
-  export FOLDERS="wireframes artifacts" EXCLUDE_READMES=true PLATFORM_REF=main RUNNER_TEMP="$T/runner"
+  export FOLDERS="wireframes artifacts" EXCLUDE_READMES=true RUNNER_TEMP="$T/runner"
   mkdir -p "$RUNNER_TEMP"
   OUT="$RUNNER_TEMP/deploy-static/.vercel/output"
   run_step
@@ -875,35 +911,38 @@ case_stage_step_empty() {
   says "::error::'artefacts' is not a folder"
 }
 
-# A platform-ref whose script predates --allow-empty is not given the flag: it refuses zero files
-# itself, as it always did.
-case_stage_step_script_without_allow_empty() {
+# The step always passes --allow-empty: the script comes from the same commit as this YAML, so it
+# always has the option. exclude-readmes: false adds --keep-readmes.
+case_stage_step_flags() {
   mkdir -p "$REPO/.platform/.github/scripts"
   cat >"$REPO/.platform/.github/scripts/stage-static-output.sh" <<'STUB'
-# Mentions --allow-empty in a comment only, like a script without the option: the flag is not passed.
-#   --allow-empty) is not a case label here either.
 printf '%s\n' "$*" >"$ARGS_LOG"
 mkdir -p .vercel/output/static/wireframes
 printf '{"version":3}\n' >.vercel/output/config.json
 printf x >.vercel/output/static/wireframes/a.html
 STUB
   step_script "Stage allowlisted folders"
-  export FOLDERS=wireframes EXCLUDE_READMES=false PLATFORM_REF=v2.2.0 RUNNER_TEMP="$T/runner" ARGS_LOG="$T/args"
+  export FOLDERS=wireframes EXCLUDE_READMES=false RUNNER_TEMP="$T/runner" ARGS_LOG="$T/args"
   mkdir -p "$RUNNER_TEMP"
   run_step
   expect_rc 0
-  [ "$(cat "$ARGS_LOG")" = "--keep-readmes . .vercel/output wireframes" ]
-  rc=$?
-  check "no --allow-empty for an old script (got: $(cat "$ARGS_LOG"))" "$rc"
-  printf '%s\n' "$OUTPUTS" | grep -qxF "files=1"; check "files=1 (got: $OUTPUTS)" $?
+  # Keep the status first: a $(...) in check's message would reset $? before check reads it.
+  local rc
+  [ "$(cat "$ARGS_LOG")" = "--allow-empty --keep-readmes . .vercel/output wireframes" ]; rc=$?
+  check "--allow-empty and --keep-readmes passed (got: $(cat "$ARGS_LOG"))" "$rc"
+  export EXCLUDE_READMES=true
+  run_step
+  expect_rc 0
+  [ "$(cat "$ARGS_LOG")" = "--allow-empty . .vercel/output wireframes" ]; rc=$?
+  check "--allow-empty alone with exclude-readmes (got: $(cat "$ARGS_LOG"))" "$rc"
 }
 
-case_stage_step_old_platform_ref() {
-  step_script "Stage allowlisted folders"
-  export FOLDERS=wireframes EXCLUDE_READMES=true PLATFORM_REF=v2.1.0 RUNNER_TEMP="$T/runner"
-  run_step
-  expect_rc 1
-  says "is missing at platform-ref 'v2.1.0'"
+# Callers pinned to an older v2.x tag without platform-ref still load this script from main, and
+# the v2.3.0 YAML passes --allow-empty only when this pattern matches the script. Keep the option's
+# case label on a line of its own until v2 is no longer supported.
+case_allow_empty_label_for_old_callers() {
+  grep -qE '^[[:space:]]*--allow-empty\)' "$SCRIPT"
+  check "stage-static-output.sh has an --allow-empty) case label" $?
 }
 
 # The deploy runs from the directory the staging step made: .vercel/output and nothing else. The
@@ -1174,9 +1213,9 @@ case_concurrency() {
   ! grep -rqE 'group: *refokus-platform-deploy-static' "$ROOT/examples"; check "no example uses the reusable's prefix" $?
 }
 
-# The Start GitHub deployment step, run in node with a stub core: when github-deployment.cjs
-# cannot be loaded, a preview fails and production only warns.
-case_start_deployment_missing_script() {
+# The Start GitHub deployment step, run in node with a stub core: it loads github-deployment.cjs
+# from the platform checkout and calls start().
+case_start_deployment() {
   command -v node >/dev/null 2>&1 || { echo "    skip: node not installed"; return; }
   yq '.jobs.deploy.steps[] | select(.name == "Start GitHub deployment") | .with.script' "$WF" >"$T/start.js"
   cat >"$T/run-script.js" <<'EOF'
@@ -1198,15 +1237,6 @@ new AsyncFunction('require', 'github', 'context', 'core', body)(req, {}, {}, cor
   .catch((e) => { console.log(JSON.stringify({ threw: String(e) })); process.exit(1); });
 EOF
   local out
-  # No .platform checkout at all.
-  out=$(cd "$REPO" && ENVIRONMENT=preview node "$T/run-script.js" "$T/start.js")
-  printf '%s' "$out" | grep -qF '"failed":["Could not load github-deployment.cjs from platform-ref'
-  check "preview fails when the script is missing (got: $out)" $?
-  printf '%s' "$out" | grep -qF '"warnings":[]'; check "preview does not just warn (got: $out)" $?
-  out=$(cd "$REPO" && ENVIRONMENT=production node "$T/run-script.js" "$T/start.js")
-  printf '%s' "$out" | grep -qF '"failed":[]'; check "production does not fail (got: $out)" $?
-  printf '%s' "$out" | grep -qF '"warnings":["Could not load github-deployment.cjs from platform-ref'
-  check "production warns when the script is missing (got: $out)" $?
   # With the script present, start() is called.
   mkdir -p "$REPO/.platform/.github/scripts"
   printf 'exports.start = async () => { globalThis.__started = (globalThis.__started || 0) + 1; };
@@ -1275,7 +1305,7 @@ case_precheck_no_production() {
   step_script "$PROJECT_STEP"
   precheck_env
   local files
-  # Unset (a platform-ref without the count), non-zero and unreadable counts take the normal path.
+  # Unset, non-zero and unreadable counts take the normal path.
   for files in "" 3 x 00; do
     stub_curl
     export LIST_BODY='{"deployments":[],"pagination":{"count":0}}' FILES=$files
@@ -1600,7 +1630,7 @@ case_install_step() {
   put ".npmrc" "ignore-scripts=false"
   step_script "Install the Vercel CLI"
   stub_npm
-  export RUNNER_TEMP="$T/runner" PLATFORM_REF=main
+  export RUNNER_TEMP="$T/runner"
   mkdir -p "$RUNNER_TEMP"
   run_step
   expect_rc 0
@@ -1619,16 +1649,6 @@ case_install_step() {
   expect_rc 1
   [ -z "$OUTPUTS" ]; check "no bin output on a failed install (got: $OUTPUTS)" $?
   unset NPM_FAIL
-}
-
-case_install_step_old_platform_ref() {
-  step_script "Install the Vercel CLI"
-  stub_npm
-  export RUNNER_TEMP="$T/runner" PLATFORM_REF=v2.1.0
-  run_step
-  expect_rc 1
-  says "package-lock.json is missing at platform-ref 'v2.1.0'"
-  [ ! -s "$NPM_LOG" ]; check "npm not run" $?
 }
 
 # The install step holds no secret: whatever runs during the install cannot read one.
@@ -1684,19 +1704,19 @@ ALL=(allowlist any_folders dotfiles symlinks symlinked_folder readmes keep_readm
   invalid_folders no_folders missing_folder empty_output wipes_previous unreadable_folder
   copy_fails_keeps_output duplicate_folder
   out_dir_is_root out_dir_outside_repo usage no_inline_expressions only_prebuilt_deploy contract
-  summary check_ok check_production_guard check_project_id check_platform_ref check_missing_secrets
+  summary warn_platform_ref check_ok check_production_guard check_project_id check_missing_secrets
   check_bad_inputs
-  stage_step stage_step_empty stage_step_script_without_allow_empty stage_step_old_platform_ref
+  stage_step stage_step_empty stage_step_flags allow_empty_label_for_old_callers
   control_chars allow_empty
   deploy_preview deploy_preview_personal_scope deploy_preview_became_production
   deploy_preview_readback_error deploy_production deploy_production_readback
   deploy_protection_probe deploy_dir_guard deploy_token_from_env deploy_bad_url concurrency
-  start_deployment_missing_script
+  start_deployment
   precheck_has_production precheck_personal_scope precheck_production precheck_no_production
   precheck_api_error project_not_all_deployments project_sso_off project_git_connected
   project_link_absent project_api_error precheck_bad_ids precheck_wiring
   empty_no_production empty_with_production empty_list_error empty_project_check_fails empty_wiring
-  install_step install_step_old_platform_ref install_step_no_secrets cli_lockfile)
+  install_step install_step_no_secrets cli_lockfile)
 [ $# -gt 0 ] && ALL=("$@")
 
 failed=()
