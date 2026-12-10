@@ -898,15 +898,16 @@ jobs:
           # Same-repo head only — see the fork gate in "Resolve pull request".
           ref: ${{ steps.pr.outputs.head-sha }}
           fetch-depth: ${{ inputs.fetch-depth }}
-          # Load-bearing, and free. Left at its `true` default, checkout writes GITHUB_TOKEN into
-          # this workspace's .git/config as an `http.<host>.extraheader` — and the very next step
-          # points an LLM at the pull request with `Read` granted and `Bash(gh pr comment:*)` on
-          # the allowed-tools default. That is a readable credential and a world-readable write
-          # endpoint in the same context, reachable by anyone who can comment on the pull request
-          # (comments are not gated by the fork and write-access checks above; the head is).
+          # Load-bearing, and free. Left at its `true` default, checkout writes GITHUB_TOKEN to a
+          # $RUNNER_TEMP file that this workspace's .git/config includes, readable until the job
+          # ends — and the very next step points an LLM at the pull request with `Read` granted
+          # and `Bash(gh pr comment:*)` on the allowed-tools default. That is a readable credential
+          # and a world-readable write endpoint in the same context, reachable by anyone who can
+          # comment on the pull request (comments are not gated by the fork and write-access
+          # checks above; the head is).
           #
           # Nothing in this job needs it: the allowed-tools default grants no `Bash(git ...)`
-          # entry, and `gh` authenticates from GH_TOKEN, never from .git/config.
+          # entry, and `gh` authenticates from GH_TOKEN, never from git's config.
           persist-credentials: false
 
       - name: Code review
@@ -963,8 +964,9 @@ jobs:
           path: .platform
           sparse-checkout: .github/scripts
           # Same reason as the head checkout above, and it matters more here: the very next step
-          # executes a file out of this checkout, so persisting the token would leave it in
-          # `.platform/.git/config` alongside the script that runs. Nothing pushes from here.
+          # executes a file out of this checkout, so persisting the token would leave it in a
+          # $RUNNER_TEMP file that `.platform/.git/config` points to, readable by the script that
+          # runs. Nothing pushes from here.
           persist-credentials: false
 
       - name: Verify review outcome
