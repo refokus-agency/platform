@@ -22,10 +22,6 @@
 #     Vercel's side on every push, bypassing the allowlist. Create it with the CLI
 #     (`vercel project add <name>`) or click Disconnect under Project Settings -> Git.
 #
-# `platform-ref` picks the platform release whose staging rules and Vercel CLI the deploy uses.
-# Keep it equal to the ref in `uses:`, and move both together when you upgrade to a new major.
-# It must be `main` or a release tag such as v2 or v2.3.0; anything else fails the run.
-#
 # Optional: add a `paths:` filter under `push:` (e.g. `paths: ['wireframes/**', 'artifacts/**']`)
 # so pushes that touch neither folder don't redeploy.
 #
@@ -79,5 +75,4 @@ jobs:
     with:
       environment: production
       folders: wireframes artifacts
-      platform-ref: v2 # x-release-please-major
     secrets: inherit

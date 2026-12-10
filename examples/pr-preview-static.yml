@@ -22,10 +22,6 @@
 #     Vercel's side on every push, bypassing the allowlist. Create it with the CLI
 #     (`vercel project add <name>`) or click Disconnect under Project Settings -> Git.
 #
-# `platform-ref` picks the platform release whose staging rules and Vercel CLI the deploy uses.
-# Keep it equal to the ref in `uses:`, and move both together when you upgrade to a new major.
-# It must be `main` or a release tag such as v2 or v2.3.0; anything else fails the run.
-#
 # Deploy production once before the first preview (main-production-static.yml, or Actions ->
 # Run workflow on main). Vercel makes a project's first deployment production, so a preview is
 # refused while the project has no production deployment. Exception: while the folders have
@@ -65,5 +61,4 @@ jobs:
     with:
       environment: preview
       folders: wireframes artifacts
-      platform-ref: v2 # x-release-please-major
     secrets: inherit
