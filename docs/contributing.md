@@ -55,6 +55,8 @@ PR description should cover:
 
 After review, squash-merge into `main`. The merge becomes part of the next release-please release PR; once that PR is merged, `@v2` moves to the new commit and consumers pick it up on their next run.
 
+This holds for the files the reusables check out too. Platform's scripts, the composite action and the lockfiles come from the commit the caller's `uses:` resolved to, so a fix to them reaches `@v2` callers only through a release, never straight from `main`.
+
 ## Testing changes
 
 You can't test a reusable workflow by "running" it — it only runs when called. Options:
@@ -74,7 +76,7 @@ You can't test a reusable workflow by "running" it — it only runs when called.
 
 This is the most realistic test — it exercises the actual caller → reusable path.
 
-**For `deploy-static.yml`, `platform-ref` only accepts `main` or a release tag**, so the scripts and the Vercel CLI lockfile it loads cannot come from your branch: a branch run uses your branch's workflow with `main`'s `stage-static-output.sh` and lockfile. A change to those files is covered by `test-stage-static-output.sh` and the `Vercel CLI lockfile` workflow before merge; to run it live, use a throwaway copy of the caller that calls a temporary fork of the workflow with the validation relaxed, never a change to the released one.
+**The branch runs end to end, scripts included.** Every reusable checks platform out at the commit your `uses:` line resolved to (`job.workflow_sha`), so the run takes your branch's workflow, composite action, scripts and Vercel CLI lockfile together, `deploy-static.yml` included. Leave `platform-ref` out of the test caller: it is ignored and only logs a warning. See [architecture.md](architecture.md#why-does-each-reusable-re-checkout-the-platform-repo).
 
 **For `code-review.yml` this is the only option, and step 3 differs.** Trigger it by commenting `@claude review` on a pull request in the test repo, not by pushing. And do not reach for the dogfood caller in this repo instead: GitHub runs an `issue_comment` workflow from the default branch, so the in-repo caller exercises `code-review.yml` as it exists on `main`, never the version on your branch. See [architecture.md](architecture.md#testing-a-change-to-code-reviewyml).
 
@@ -135,7 +137,7 @@ For breaking changes:
 
 Note: callers on `@v1` are not *broken* when `v2` is cut — nothing about their current runs changes. But they do go **stale**, and more so than the usual semver story suggests: release-please treats this repo as a single package on `main`, so once `main` is on 2.x there is no v1.x release line to publish to and no maintenance branch feeding one. The `v1` tag simply stops moving, and every fix after that point is invisible to anyone pinned there until they re-pin.
 
-That cost is per *repo*, not per reusable — a major cut for one workflow strands callers of all four. So a change that is semantically breaking in a reusable with very few consumers may legitimately ship as `feat:` on the current major instead, with the contract change documented in prose. See [architecture.md](architecture.md#on-versioning) for the one precedent, its reasoning, and the condition under which it expires.
+That cost is per *repo*, not per reusable — a major cut for one workflow strands callers of all five. So a change that is semantically breaking in a reusable with very few consumers may legitimately ship as `feat:` on the current major instead, with the contract change documented in prose. See [architecture.md](architecture.md#on-versioning) for the one precedent, its reasoning, and the condition under which it expires. [ADR 0001](adr/0001-platform-scripts-come-from-the-workflow-commit.md) records a different exception: a default whose old behavior was the bug, changed as `fix:` while the input stays declared.
 
 ## Adding a new input
 
@@ -197,11 +199,11 @@ The `Pin check` workflow runs that script on every pull request. It fails if a r
 
 If you change the script itself, `./.github/scripts/check-action-pins.sh --self-test` runs it against [`.github/scripts/fixtures/pin-check/`](../.github/scripts/fixtures/pin-check) and asserts it still rejects what it is supposed to reject. CI runs it too, before the real check.
 
-If you change [`review-context.sh`](../.github/scripts/review-context.sh) or the `Resolve review context` step in `code-review.yml`, run `./.github/scripts/test-review-context.sh`. It stubs `gh` with [`.github/scripts/fixtures/review-context/gh`](../.github/scripts/fixtures/review-context/gh), so it needs no token or network. The `Script tests` workflow runs it on every pull request. The script is fetched from `platform-ref` at run time, so a bug in it reaches callers without a release. Add a case for any behaviour you change.
+If you change [`review-context.sh`](../.github/scripts/review-context.sh) or the `Resolve review context` step in `code-review.yml`, run `./.github/scripts/test-review-context.sh`. It stubs `gh` with [`.github/scripts/fixtures/review-context/gh`](../.github/scripts/fixtures/review-context/gh), so it needs no token or network. The `Script tests` workflow runs it on every pull request. A bug in it reaches callers with the next release, and reaches those still loading scripts from `main` (v1, and v2 tags from before [ADR 0001](adr/0001-platform-scripts-come-from-the-workflow-commit.md)) as soon as it merges. Add a case for any behaviour you change.
 
 If you change the `Resolve actor` step in `code-review.yml` (who may request a review), run `./.github/scripts/test-resolve-actor.sh`. It uses the same stub `gh`, and the `Script tests` workflow runs it on every pull request. The step decides which commenters get a review in every caller, so add a case for any behaviour you change.
 
-If you change [`stage-static-output.sh`](../.github/scripts/stage-static-output.sh) or a step in `deploy-static.yml`, run `./.github/scripts/test-stage-static-output.sh`. It builds throwaway repositories with symlinks, dotfiles and odd file names, and runs the workflow's own steps against stubs for the Vercel CLI, `npm` and the Vercel API (plus one `github-script` step in `node`), so it needs no token or network. The `Script tests` workflow runs it on every pull request. The script decides what a repository publishes to Vercel and is fetched from `platform-ref` at run time, so add a case for any rule you change.
+If you change [`stage-static-output.sh`](../.github/scripts/stage-static-output.sh) or a step in `deploy-static.yml`, run `./.github/scripts/test-stage-static-output.sh`. It builds throwaway repositories with symlinks, dotfiles and odd file names, and runs the workflow's own steps against stubs for the Vercel CLI, `npm` and the Vercel API (plus one `github-script` step in `node`), so it needs no token or network. The `Script tests` workflow runs it on every pull request. The script decides what a repository publishes to Vercel, so add a case for any rule you change.
 
 **Bumps are Dependabot's job, not yours.** Dependabot updates the SHA and its version comment together, weekly, so its PRs pass the gate unmodified.
 
