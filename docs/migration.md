@@ -126,6 +126,12 @@ After merging:
 
 Don't leave a half-migrated state.
 
+## Removing `platform-ref`
+
+Every reusable now checks platform out at the commit your `uses:` line resolved to, so the workflow and its scripts always come from the same commit. The `platform-ref` input is ignored: a caller that still passes it runs, and the job logs `platform-ref is ignored: platform is checked out at the commit your uses: line resolved to. Remove the input; v3 drops it.` Delete the line from every caller. v3 removes the input, and a caller that still passes it will then fail at startup.
+
+A caller on `@v1`, or pinned to an exact release up to v2.3.0, still reads the input, and loads the scripts from `main` without it. Move it to `@v2` or a later release first, then delete the line. See [architecture.md → Why does each reusable re-checkout the `platform` repo?](architecture.md#why-does-each-reusable-re-checkout-the-platform-repo).
+
 ## Upgrading from v1 to v2
 
 Already on the centralized workflows and moving a caller from `@v1` to `@v2`. The steps below are in order: find every reference, re-pin it, add the permissions, compare against `examples/`, then verify.
@@ -148,7 +154,7 @@ Sort each hit into one of these:
 | `@v1.x.y` (an exact release) | Pick on purpose: `@v2` to float like the examples, or an exact `@v2.x.y` to keep pinning. Do not let a substitution turn it into `@v2.x.y` with the old minor: `@v2.12.1` does not exist. |
 | `@<40-char SHA>` | Resolve the v2 release you want to its commit and pin that, keeping a `# v2.x.y` comment: `git ls-remote https://github.com/refokus-agency/platform refs/tags/v2.1.0`. |
 | `@main` or another branch | Decide whether the caller should leave the branch. If it stays, it is not on v1 or v2; nothing in this section applies. |
-| `platform-ref: ...` | See [`platform-ref`](#platform-ref-must-not-point-at-v1). |
+| `platform-ref: ...` | Delete it, see [Removing `platform-ref`](#removing-platform-ref). |
 
 ### 2. Re-pin `@v1` to `@v2`
 
@@ -174,12 +180,6 @@ A `# x-release-please-major` comment at the end of a `uses:` line is platform's 
 ### Stage and production callers
 
 Callers that run `deploy.yml` with `environment: stage` or `production` keep deploying without any permission change: when they cannot record the GitHub deployment they log a warning and carry on. The examples still grant `deployments: write` in [`main-stage.yml`](../examples/main-stage.yml), [`main-production.yml`](../examples/main-production.yml) and [`production-deploy.yml`](../examples/production-deploy.yml), because with it each stage and production deploy shows up as a GitHub deployment (the repository's **Environments** and deployment history) and the warning goes away. Recommended, not required.
-
-### `platform-ref` must not point at v1
-
-`deploy.yml` checks out platform a second time, at the `platform-ref` input, to load its composite action and scripts. In v2 that includes `github-deployment.cjs`, which records the preview. The default is `main`, which already has it. A caller that sets `platform-ref` to `v1`, `v1.x.y`, a commit from before v2 or an old branch makes the preview deploy fail with `Could not load github-deployment.cjs from platform-ref`. Stage and production only log the same message as a warning.
-
-Delete `platform-ref` unless you know why it is there. If you need the reusable and its scripts to move together, set it to the same ref as the `uses:` line (`v2`, or the exact `v2.x.y`). See [architecture.md → Why does each reusable re-checkout the `platform` repo?](architecture.md#why-does-each-reusable-re-checkout-the-platform-repo).
 
 ### 4. Compare against `examples/`
 

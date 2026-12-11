@@ -29,7 +29,7 @@ Common failure modes when using the centralized workflows, and how to fix them.
 
 - Confirm the caller's `permissions:` block grants `contents: read`. Sync the caller from [examples/](../examples/) if you're unsure.
 - If you pass `submodules: true` and a submodule points at a different private repo, configure `CHECKOUT_TOKEN`. See [secrets.md → Submodules](secrets.md#submodules).
-- If the failing step is the `.platform/` checkout specifically, confirm the `platform-ref` input points at a ref that actually exists.
+- If the failing step is the `.platform/` checkout specifically, re-run the job. It fetches the commit your `uses:` line already resolved to, so a failure there is usually a transient GitHub error.
 
 ## Preview deploy fails at "Start GitHub deployment"
 
@@ -170,7 +170,7 @@ A related error comes after the deploy: `<url> was deployed as a preview but Ver
 
 ## Static deploy fails: "No files to publish"
 
-**Symptoms:** `Check the Vercel project` fails with `::error::No files to publish: every file in the listed folders is excluded ... and the Vercel project already has a READY production deployment.`, or with `Deploy refused: the listed folders have no files to publish, and the job could not check for a READY production deployment (Vercel API HTTP <code>)`. With a `platform-ref` older than this check, `Stage allowlisted folders` fails with `No files to publish in: <folders>` instead.
+**Symptoms:** `Check the Vercel project` fails with `::error::No files to publish: every file in the listed folders is excluded ... and the Vercel project already has a READY production deployment.`, or with `Deploy refused: the listed folders have no files to publish, and the job could not check for a READY production deployment (Vercel API HTTP <code>)`.
 
 **Cause:** the listed folders have nothing to publish, and the project is already live (or the job could not confirm that it is not). Deploying an empty output would replace the live site with nothing, so the job refuses. A folder renamed or emptied by mistake, or `folders` listing the wrong ones, is the usual cause.
 
@@ -229,22 +229,6 @@ A related message, `Production refused: the <event> event does not say which bra
 **Cause:** the read-back of the new deployment did not confirm it is production (`target: production`). The production domain may still serve the previous deployment.
 
 **Fix:** check the project's production deployment in the Vercel dashboard. If the new one is not production, re-run the job; if it keeps happening, report it with the run log.
-
-## Static deploy fails: "platform-ref must be main or a release tag"
-
-**Symptoms:** `Check inputs and Vercel secrets` fails with `platform-ref must be main or a release tag such as v2, v2.3 or v2.3.0 (got: '<value>')`.
-
-**Cause:** `platform-ref` picks the code that decides what a private repository publishes, so `deploy-static.yml` only accepts `main` or a release tag, never a branch or a commit SHA.
-
-**Fix:** set `platform-ref` to the same ref as the `uses:` line (`v2` in the examples), or remove it to use `main`.
-
-## Static deploy fails: "package-lock.json is missing at platform-ref"
-
-**Symptoms:** `Install the Vercel CLI` fails with `.platform/.github/scripts/vercel-cli/package-lock.json is missing at platform-ref '<ref>'`.
-
-**Cause:** `platform-ref` points at a release from before `deploy-static.yml` installed its CLI from a lockfile.
-
-**Fix:** use a `platform-ref` that ships `deploy-static.yml`: the same ref as your `uses:` line, a later release tag, or `main`.
 
 ## Static deploy fails: "A path contains a control character"
 
@@ -323,9 +307,17 @@ If you don't want to set up a GitHub App, two alternatives:
 
 **Fix:** compare the two repos' `package.json`, lockfile, and secret availability. 90% of divergence is one of these three.
 
+## Warning: "platform-ref is ignored"
+
+**Symptoms:** a run logs `platform-ref is ignored: platform is checked out at the commit your uses: line resolved to. Remove the input; v3 drops it.`
+
+**Cause:** the caller still passes `platform-ref`. Every reusable checks platform out at the commit the caller's `uses:` line resolved to, so the input changes nothing; the run is otherwise unaffected.
+
+**Fix:** delete the `platform-ref:` line from the caller. v3 removes the input, and a caller that still passes it will then fail at startup. See [migration.md → Removing `platform-ref`](migration.md#removing-platform-ref).
+
 ## Workflow run is using old reusable code
 
-**Symptoms:** you fixed a bug in `platform`, the release-please PR was merged (so a new release exists), but callers on `@v2` are still hitting the old behavior. (Callers on `@v1` never get it: `v1` is frozen at `v1.12.1`; see [migration.md → Upgrading from v1 to v2](migration.md#upgrading-from-v1-to-v2).)
+**Symptoms:** you fixed a bug in `platform`, the release-please PR was merged (so a new release exists), but callers on `@v2` are still hitting the old behavior. (Callers on `@v1` never get a workflow fix: `v1` is frozen at `v1.12.1`; see [migration.md → Upgrading from v1 to v2](migration.md#upgrading-from-v1-to-v2). A script fix reaches them, and callers on v2.0.0 to v2.3.0 without `platform-ref`, from `main` as soon as it merges.)
 
 **Causes (in order of likelihood):**
 
@@ -423,8 +415,8 @@ A related warning, `closing issues lookup returned an entry that is not valid (<
 
 **Cause:** the step could not run [`review-context.sh`](../.github/scripts/review-context.sh), so it fell back to the caller's prompt. The outcome in the message tells you which way:
 
-1. **`platform checkout: failure`.** The `Checkout platform repo (for the context script)` step failed. Check that `platform-ref` names a ref that exists. A transient GitHub error clears when you comment the trigger phrase again.
-2. **`platform checkout: success`.** The checkout worked but the script is missing at `platform-ref`, or it exited non-zero. A ref older than the script doesn't have it. Point `platform-ref` at a ref that does. If the script failed, its own error is printed just above the warning: report it, and run `./.github/scripts/test-review-context.sh` locally to reproduce.
+1. **`platform checkout: failure`.** The `Checkout platform repo (for the context script)` step failed. It fetches the commit your `uses:` line resolved to, so this is usually a transient GitHub error: comment the trigger phrase again.
+2. **`platform checkout: success`.** The checkout worked but the script exited non-zero. Its own error is printed just above the warning: report it, and run `./.github/scripts/test-review-context.sh` locally to reproduce.
 
 ## Code review stopped: "Code review not run" on a repository with `SITE_URL_TEMPLATE`
 
@@ -436,8 +428,8 @@ A related warning, `closing issues lookup returned an entry that is not valid (<
 4. **`unreadable` — "the deployments could not be read".** The GitHub API answered 403 or 404 to the deployment list, or 403 to a deployment's statuses: `comment-code-review.yml` does not grant `deployments: read`. A rate-limited 403 is retried and ends as `error` instead, never here. Add it to its `permissions:` block, as in [examples/comment-code-review.yml](../examples/comment-code-review.yml).
 5. **`invalid-template` — "`SITE_URL_TEMPLATE` is invalid".** The variable has no `{preview_url}` after the host (`https://{preview_url}` is rejected: the placeholder is a whole URL, so it goes in the path, query or fragment), does not start with `https://` and a host, or holds a character that is not a URL character (a space, a quote, a backtick). Fix it where it is set, the `SITE_URL_TEMPLATE` Actions variable or the caller's `site-url-template` input; see [secrets.md](secrets.md#site_url_template-for-the-preview-site-review).
 6. **`invalid-url` — "the preview deployment URL is not a Vercel URL".** The deployment's `environment_url` is not `https://<name>.vercel.app`, so it is not opened. Check the URL in the Deployments page of the repository: something other than `deploy.yml` may be recording `preview` deployments.
-7. **`error` — "the preview site could not be resolved".** An unexpected failure: a GitHub error other than 403 or 404 (or a rate limit) that lasted through three tries 5 seconds apart, an answer the script could not read, or `resolve-preview-site.sh` missing at `platform-ref` (a ref older than the script). The error is printed just above the `::error::` line. A transient GitHub error clears when you comment again; otherwise report it, and run `./.github/scripts/test-resolve-preview-site.sh` locally to reproduce.
-8. **"the browser for the preview site could not be installed".** The preview was found, but the `Install Playwright MCP` step's `npm ci` failed, so the review would have had no browser for it. The npm error is in that step's log, just above the `::error::` line. A registry outage clears when you comment again; an error about the lockfile or a package that no longer resolves needs a fix to `.github/scripts/playwright-mcp/package-lock.json` at `platform-ref` — report it.
+7. **`error` — "the preview site could not be resolved".** An unexpected failure: a GitHub error other than 403 or 404 (or a rate limit) that lasted through three tries 5 seconds apart, an answer the script could not read, or a failed platform checkout, which leaves no `resolve-preview-site.sh` to run (the error then says `resolve-preview-site.sh is missing (platform checkout: failure)`). The error is printed just above the `::error::` line. A transient GitHub error clears when you comment again; otherwise report it, and run `./.github/scripts/test-resolve-preview-site.sh` locally to reproduce.
+8. **"the browser for the preview site could not be installed".** The preview was found, but the `Install Playwright MCP` step's `npm ci` failed, so the review would have had no browser for it. The npm error is in that step's log, just above the `::error::` line. A registry outage clears when you comment again; an error about the lockfile or a package that no longer resolves needs a fix to platform's `.github/scripts/playwright-mcp/package-lock.json` — report it.
 
 ## Code review says the site could not be checked
 
@@ -448,7 +440,7 @@ A related warning, `closing issues lookup returned an entry that is not valid (<
 1. **The site is unreachable or asks for a password** (Vercel deployment protection, or a staging site behind a password). The review goes on without it and says so with the URL. Make the preview reachable without login, or accept that the site is not checked.
 2. **The page loaded but not the pull request's code.** The summary says the preview deployment's assets did not load: the site's loader did not trust the preview origin, or Vercel protection blocked the script. Fix the loader's allowlist for `*.vercel.app`.
 3. **The Playwright MCP or Chrome did not start.** The MCP installed but did not start, or could not launch `/usr/bin/google-chrome` (a failed install stops the review instead, see above). Look at the action's MCP server status in its own log. A runner image without Chrome or an `@playwright/mcp` bump that changed its flags are the usual causes; see [architecture.md](architecture.md#the-preview-site-and-the-performance-note) for what to check on a bump.
-4. **The site block was dropped.** The `Resolve review context` step logs `::warning::[code-review] the preview site URL is not valid` or `::warning::[code-review] the vitals tag is not valid`, and the prompt has no `Site checked:` block, so the review runs without the browser. Either value comes from the `Resolve preview site` step and is checked again before it reaches the prompt. Neither should happen with an unchanged `platform-ref`; report it with the run log.
+4. **The site block was dropped.** The `Resolve review context` step logs `::warning::[code-review] the preview site URL is not valid` or `::warning::[code-review] the vitals tag is not valid`, and the prompt has no `Site checked:` block, so the review runs without the browser. Either value comes from the `Resolve preview site` step and is checked again before it reaches the prompt. Neither should happen; report it with the run log.
 
 ## Still stuck
 

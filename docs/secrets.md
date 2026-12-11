@@ -102,7 +102,6 @@ jobs:
     with:
       environment: preview   # or production
       folders: wireframes artifacts
-      platform-ref: v2
     secrets:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
