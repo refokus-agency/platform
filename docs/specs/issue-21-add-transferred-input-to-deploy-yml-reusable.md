@@ -53,7 +53,7 @@ N/A — single declarative YAML workflow, no functions to decompose. The only "c
 
 ## Out of Scope
 
-- Updating transferred callers (`umh-custom-code`, `profile-behavior-custom-code`) to pass `transferred: true` → issue #22.
+- Updating the transferred callers (two private client repositories) to pass `transferred: true` → issue #22.
 - Documenting the pattern in `README.md` → issue #23.
 - Org-wide alert on consecutive Vercel-deploy failures → issue #24.
 

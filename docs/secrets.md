@@ -249,7 +249,7 @@ Three things worth knowing before you enable this:
 Not a secret: an Actions **variable**, set per repository (or at org level for a shared pattern), that `code-review.yml`'s `site-url-template` input defaults to. When it is set, the review opens the pull request's Vercel preview in a headless browser — see [architecture.md → The preview site and the performance note](architecture.md#the-preview-site-and-the-performance-note). The value is a URL with a `{preview_url}` placeholder, which the workflow fills with the preview deployment's `https://<name>.vercel.app` URL:
 
 ```text
-https://wiza-stage.webflow.io/?preview={preview_url}
+https://<site>-stage.webflow.io/?preview={preview_url}
 ```
 
 It must start with `https://` and a host, contain `{preview_url}` after that host — in the path, query or fragment, never as the host itself, since the value is a whole `https://…` URL — and use only URL characters (`A-Z a-z 0-9 . _ ~ : / ? # @ ! $ & ( ) * + , ; = % { } -`). Leave it unset and the review runs without a site; it still carries the performance note every review gets. To opt one repository out of an org-level `SITE_URL_TEMPLATE`, set a repository variable of the same name to `none`: a repository variable overrides the organization's, and GitHub does not accept an empty one. A caller can do the same with `with: site-url-template: none`.

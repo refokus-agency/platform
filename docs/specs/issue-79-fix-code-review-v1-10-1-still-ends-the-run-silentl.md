@@ -155,7 +155,7 @@ All in `.github/scripts/review-guard.sh`:
 
 This repo has no test suite and no CI of its own (explicit decision during planning). Verification for this change is manual:
 
-1. Push the branch; point `refokus-agency/time-to-refokus-ai-v2` at `.../code-review.yml@fix/79-guard-silent-code-review-runs`.
+1. Push the branch; point an internal test repository at `.../code-review.yml@fix/79-guard-silent-code-review-runs`.
 2. `@claude review` on a real pull request with a diff → expected: fan-out plus comment, the guard posts nothing, job green (AC-8).
 3. `@claude review` on a trivial pull request (docs only, one line) → expected: the silent path reproduces and the guard covers it — a guard comment, not silence (AC-9 or AC-11).
 4. Run once with `show-full-output: true` from a test caller to confirm the transcript reaches the log (AC-2, and AC-3 by contrast).

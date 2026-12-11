@@ -273,7 +273,7 @@ nothing.
 
 | Repo | Pin | Caller `concurrency:` |
 |---|---|---|
-| `refokus-agency/meetmira-custom-code` | v1.10.3 | already removed — no issue needed |
+| Private caller A | v1.10.3 | already removed — no issue needed |
 | `refokus-agency/navigation` | v1.10.2 | yes |
-| `refokus-agency/optik-ai-custom-code` | v1.10.3 | yes |
-| `refokus-agency/time-to-refokus-ai-v2` | v1.10.3 | yes (own group name, file is `pr-code-review.yml`) |
+| Private caller B | v1.10.3 | yes |
+| Private caller C | v1.10.3 | yes (own group name, file is `pr-code-review.yml`) |

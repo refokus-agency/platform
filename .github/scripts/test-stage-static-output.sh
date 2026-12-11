@@ -747,7 +747,7 @@ case_check_project_id() {
   step_script "Check inputs and Vercel secrets"
   check_env preview wireframes main VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID
   local bad
-  for bad in brand-brain-miggo prj_ 'prj_a b' prj_abc-def 'prj_1&x=y'; do
+  for bad in brand-brain-client prj_ 'prj_a b' prj_abc-def 'prj_1&x=y'; do
     export VERCEL_PROJECT_ID=$bad
     run_step
     expect_rc 1
@@ -1551,7 +1551,7 @@ case_precheck_bad_ids() {
   stub_curl
   precheck_env
   local bad
-  for bad in 'prj_1&target=preview' brand-brain-miggo prj_ 'prj_abc-def' PRJ_abc; do
+  for bad in 'prj_1&target=preview' brand-brain-client prj_ 'prj_abc-def' PRJ_abc; do
     stub_curl
     export VERCEL_PROJECT_ID=$bad
     run_step

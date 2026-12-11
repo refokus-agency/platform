@@ -74,7 +74,7 @@ git commit -m "ci: migrate to centralized platform workflows"
 git push -u origin migrate-to-platform-cicd
 ```
 
-### Vercel 3-env service or custom-code (`workflow-runner`, `webflow-custom-code-tmp`)
+### Vercel 3-env service or custom-code
 
 ```bash
 git checkout -b migrate-to-platform-cicd
@@ -227,7 +227,7 @@ Start with the lowest-risk repos to build confidence:
 
 1. **A library** (e.g. `navigation`) — failure mode is "release doesn't publish", recoverable.
 2. **A low-traffic service** — easier to roll back a bad deploy.
-3. **Template repos** (e.g. `webflow-custom-code-tmp`) — validates the 3-env flow without client pressure.
+3. **Template repos** (e.g. the custom-code template) — validates the 3-env flow without client pressure.
 4. **Client-facing repos**, one at a time, starting with the least active.
 
 Spread the rollout over a week or two, not a single day.
