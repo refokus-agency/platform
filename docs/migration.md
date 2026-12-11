@@ -74,7 +74,7 @@ git commit -m "ci: migrate to centralized platform workflows"
 git push -u origin migrate-to-platform-cicd
 ```
 
-### Vercel 3-env service or custom-code (a service, a custom-code template)
+### Vercel 3-env service or custom-code
 
 ```bash
 git checkout -b migrate-to-platform-cicd
