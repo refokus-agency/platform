@@ -1,7 +1,7 @@
 ---
 id: "0001"
-status: proposed
-date:
+status: accepted
+date: 2026-12-10
 owners: [taprile314, beogip]
 supersedes:
 superseded_by:
