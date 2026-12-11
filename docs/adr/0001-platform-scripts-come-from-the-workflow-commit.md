@@ -26,7 +26,7 @@ Every reusable that needs platform's own files (the `setup` composite action, th
 
 Chosen option: "Check out `job.workflow_sha` always, and ignore `platform-ref` with a warning until v3 removes it", because it is the only option where the YAML, the composite action and the scripts can never come from different commits, and it needs nothing from callers.
 
-- Keeping the `main` default keeps the bug. Requiring callers to match the two refs is what the examples and refokus-cli did; it breaks on every Dependabot bump of `uses:`, which does not touch `platform-ref`.
+- Keeping the `main` default keeps the bug. Requiring callers to match the two refs is what the examples and our internal tooling did; it breaks on every Dependabot bump of `uses:`, which does not touch `platform-ref`.
 - A major-tag default still drifts within the major: a caller pinned to an exact v2 release would get the scripts of the latest v2 release, and a branch still could not be tested end to end.
 - The OIDC claim needs `id-token: write` from every caller and a step to decode the token. The `job` context needs neither.
 - Every use of an override is covered without it. To test a platform branch, a throwaway caller points `uses:` at the branch, and the YAML and the scripts both come from it. To roll back a script, `uses:` pins an earlier release that has this change. Running one release's YAML with another commit's scripts is the bug this removes.
