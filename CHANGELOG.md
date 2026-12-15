@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Releases on or after `v1.1.0` are managed by [release-please](https://github.com/googleapis/release-please-action) — the changelog below those entries is generated from conventional commits. The pre-`v1.1.0` history is preserved manually.
 
+## [2.3.1](https://github.com/refokus-agency/platform/compare/v2.3.0...v2.3.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* check out platform at the caller's pinned commit ([#163](https://github.com/refokus-agency/platform/issues/163)) ([d8d2b12](https://github.com/refokus-agency/platform/commit/d8d2b12f5bdd8c8a7a00634e0afc32c700ef5d8f)), closes [#162](https://github.com/refokus-agency/platform/issues/162)
+
 ## [2.3.0](https://github.com/refokus-agency/platform/compare/v2.2.0...v2.3.0) (2026-12-03)
 
 
