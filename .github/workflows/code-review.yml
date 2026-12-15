@@ -921,7 +921,7 @@ jobs:
         # be exposed as a workflow input. Do not hand-edit the SHA — Dependabot's weekly
         # github-actions run bumps it and its version comment together, and the pin-check
         # gate rejects a comment that does not match its SHA.
-        uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
           # The composed prompt, not `inputs.prompt`: the caller's text plus the context blocks.
           prompt: ${{ steps.context.outputs.prompt }}
