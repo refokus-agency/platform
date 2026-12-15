@@ -43,15 +43,12 @@ on:
         default: ''
       platform-ref:
         description: |
-          Ref of the platform repo to checkout for its scripts (stage-static-output.sh,
-          github-deployment.cjs) and the Vercel CLI lockfile. Must be `main` or a release tag:
-          `v2`, `v2.3` or `v2.3.0`; anything else fails the first step. Defaults to main, like every
-          reusable here, and does not follow the ref in your `uses:` line: set it to the same ref
-          as `uses:` (the examples pass `v2`) so the publishing rules move with the workflow. See
-          docs/architecture.md -> "Why does each reusable re-checkout the platform repo?".
+          Deprecated and ignored: platform's scripts and Vercel CLI lockfile are checked out at
+          the commit your `uses:` line resolved to. Passing it logs a warning. Remove the input; v3
+          drops it.
         required: false
         type: string
-        default: main
+        default: ''
     secrets:
       # required: false, like every secret in these reusables: a caller without them still starts,
       # and the first step fails naming the missing ones instead of a Vercel CLI auth error.
@@ -88,11 +85,16 @@ jobs:
     outputs:
       url: ${{ steps.deploy.outputs.url }}
     steps:
+      # First, so a caller still passing platform-ref sees it even when a later check fails.
+      - name: Warn that platform-ref is ignored
+        if: inputs.platform-ref != ''
+        run: |
+          echo "::warning::platform-ref is ignored: platform is checked out at the commit your uses: line resolved to. Remove the input; v3 drops it."
+
       - name: Check inputs and Vercel secrets
         env:
           ENVIRONMENT: ${{ inputs.environment }}
           FOLDERS: ${{ inputs.folders }}
-          PLATFORM_REF: ${{ inputs.platform-ref }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -127,12 +129,6 @@ jobs:
                 ;;
             esac
           fi
-          # platform-ref picks the code that decides what gets published: only main or a release
-          # tag, never a branch or a SHA someone can push.
-          if ! [[ "$PLATFORM_REF" =~ ^(main|v[0-9]+(\.[0-9]+){0,2})$ ]]; then
-            echo "::error::platform-ref must be main or a release tag such as v2, v2.3 or v2.3.0 (got: '$PLATFORM_REF')."
-            failed=1
-          fi
           # The folder names themselves are checked by stage-static-output.sh.
           if [ -z "${FOLDERS//[[:space:]]/}" ]; then
             echo "::error::folders is empty. List the top-level folders to publish, e.g. 'wireframes artifacts'."
@@ -163,11 +159,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
+      # The commit the caller's `uses:` resolved to, so the scripts and the lockfile always come
+      # from the same commit as this YAML. In a reusable, job.workflow_* describe the reusable,
+      # not the caller.
       - name: Checkout platform repo (for its scripts)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: refokus-agency/platform
-          ref: ${{ inputs.platform-ref }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .platform
           persist-credentials: false
 
@@ -179,15 +178,10 @@ jobs:
       - name: Install the Vercel CLI
         id: vercel-cli
         env:
-          PLATFORM_REF: ${{ inputs.platform-ref }}
           VERCEL_TELEMETRY_DISABLED: '1'
         shell: bash
         run: |
           src=.platform/.github/scripts/vercel-cli
-          if [ ! -f "$src/package-lock.json" ]; then
-            echo "::error::$src/package-lock.json is missing at platform-ref '$PLATFORM_REF'. Use a platform-ref that ships deploy-static.yml."
-            exit 1
-          fi
           dir="$RUNNER_TEMP/vercel-cli"
           mkdir -p "$dir"
           cp "$src/package.json" "$src/package-lock.json" "$dir/"
@@ -211,23 +205,15 @@ jobs:
         env:
           FOLDERS: ${{ inputs.folders }}
           EXCLUDE_READMES: ${{ inputs.exclude-readmes }}
-          PLATFORM_REF: ${{ inputs.platform-ref }}
         shell: bash
         run: |
           script=.platform/.github/scripts/stage-static-output.sh
-          if [ ! -f "$script" ]; then
-            echo "::error::$script is missing at platform-ref '$PLATFORM_REF'. Use a platform-ref that ships deploy-static.yml."
-            exit 1
-          fi
           # Split on any whitespace, newlines included: `folders: |` with one folder per line must
           # publish every line, not only the first. read returns 1 at end of input with -d ''.
           read -r -d '' -a folders <<<"$FOLDERS" || true
-          flags=()
+          flags=(--allow-empty)
           if [ "$EXCLUDE_READMES" != "true" ]; then flags+=(--keep-readmes); fi
-          # A platform-ref older than --allow-empty (v2.2.0) refuses zero files itself, as before.
-          # Matches the option parser's case label, not any mention of the flag (a comment).
-          if grep -qE '^[[:space:]]*--allow-empty\)' "$script"; then flags+=(--allow-empty); fi
-          bash "$script" ${flags[@]+"${flags[@]}"} . .vercel/output "${folders[@]}"
+          bash "$script" "${flags[@]}" . .vercel/output "${folders[@]}"
           dir="$RUNNER_TEMP/deploy-static"
           rm -rf "$dir"
           mkdir -p "$dir/.vercel"
@@ -359,16 +345,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         with:
           script: |
-            let start;
-            try {
-              ({ start } = require('./.platform/.github/scripts/github-deployment.cjs'));
-            } catch (error) {
-              // Same rule as onApiError(): preview fails, production warns.
-              const message = `Could not load github-deployment.cjs from platform-ref: ${error.message}`;
-              if (process.env.ENVIRONMENT === 'preview') core.setFailed(message);
-              else core.warning(message);
-              return;
-            }
+            const { start } = require('./.platform/.github/scripts/github-deployment.cjs');
             await start({ github, context, core });
 
       # --prebuilt uploads .vercel/output only. Never `vercel build` or `vercel pull` here: those

@@ -259,21 +259,11 @@ on:
         default: false
       platform-ref:
         description: |
-          Ref of the platform repo to check out for the scripts this workflow runs:
-          resolve-preview-site.sh and review-context.sh, which resolve the preview site and
-          compose the prompt before the review, and the guard and telemetry scripts after it.
-          Defaults to 'main', matching the sibling reusables. If review-context.sh is missing at
-          this ref, the review runs with the caller's prompt and a "Context not read:" block
-          asking it to report that in the summary, and logs a warning. If the repository sets
-          SITE_URL_TEMPLATE and resolve-preview-site.sh is missing at this ref (or the checkout
-          fails), the review does not run: the pull request gets a comment and the job fails.
-
-          Point it at your branch when testing a change to those scripts — otherwise they run
-          from the copy on main against your workflow. See
-          docs/contributing.md#option-a-test-against-your-branch-in-a-real-repo.
+          Deprecated and ignored: the scripts this workflow runs are checked out at the commit
+          your `uses:` line resolved to. Passing it logs a warning. Remove the input; v3 drops it.
         required: false
         type: string
-        default: main
+        default: ''
       fetch-depth:
         description: Checkout depth for the caller repo.
         required: false
@@ -408,6 +398,11 @@ jobs:
     # `pull-requests: write`, `issues: write` and `id-token: write`, plus
     # `deployments: read` when they set SITE_URL_TEMPLATE; see examples/comment-code-review.yml.
     steps:
+      - name: Warn that platform-ref is ignored
+        if: inputs.platform-ref != ''
+        run: |
+          echo "::warning::platform-ref is ignored: platform is checked out at the commit your uses: line resolved to. Remove the input; v3 drops it."
+
       - name: Resolve auth
         id: auth
         # The `secrets` context is not usable in a job-level `if:`, so the credential check runs
@@ -709,8 +704,9 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: refokus-agency/platform
-          ref: ${{ inputs.platform-ref }}
+          # The commit the caller's `uses:` resolved to, the same commit as this YAML.
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .platform
           sparse-checkout: .github/scripts
           # Same reason as the other two checkouts: the next step executes a file out of this
@@ -731,9 +727,8 @@ jobs:
         # `always()` ones also on this step succeeding: an exit that wrote no status fails it, and
         # a run cancelled during the wait for the preview leaves it `cancelled` with no status,
         # which must not reach the guard as a review that ended `skipped`). A
-        # template with no script to resolve it (a failed checkout, or a `platform-ref` older
-        # than the script) stops it the same way, because a review without the configured site
-        # would look complete and not be.
+        # template with no script to resolve it (a failed checkout) stops it the same way, because
+        # a review without the configured site would look complete and not be.
         #
         # Every value arrives through `env:` and is never interpolated into the script.
         env:
@@ -831,9 +826,9 @@ jobs:
           # request head, and platform's files have no business in the workspace during the review.
           trap 'rm -rf .platform' EXIT
 
-          # Missing or failing script: the review still runs, with the caller's prompt only. The
-          # script comes from `platform-ref`, which defaults to `main` and not to the ref this
-          # workflow runs from, so a broken `main` must not take every caller's review down.
+          # Missing or failing script: the review still runs, with the caller's prompt only. A
+          # failed platform checkout or a script error costs the review its context, never the
+          # review.
           #
           # The fallback also tells the agent, in a fixed `Context not read:` block after the
           # caller's prompt — the only shape the default prompt accepts as a report of unread
@@ -903,15 +898,16 @@ jobs:
           # Same-repo head only — see the fork gate in "Resolve pull request".
           ref: ${{ steps.pr.outputs.head-sha }}
           fetch-depth: ${{ inputs.fetch-depth }}
-          # Load-bearing, and free. Left at its `true` default, checkout writes GITHUB_TOKEN into
-          # this workspace's .git/config as an `http.<host>.extraheader` — and the very next step
-          # points an LLM at the pull request with `Read` granted and `Bash(gh pr comment:*)` on
-          # the allowed-tools default. That is a readable credential and a world-readable write
-          # endpoint in the same context, reachable by anyone who can comment on the pull request
-          # (comments are not gated by the fork and write-access checks above; the head is).
+          # Load-bearing, and free. Left at its `true` default, checkout writes GITHUB_TOKEN to a
+          # $RUNNER_TEMP file that this workspace's .git/config includes, readable until the job
+          # ends — and the very next step points an LLM at the pull request with `Read` granted
+          # and `Bash(gh pr comment:*)` on the allowed-tools default. That is a readable credential
+          # and a world-readable write endpoint in the same context, reachable by anyone who can
+          # comment on the pull request (comments are not gated by the fork and write-access
+          # checks above; the head is).
           #
           # Nothing in this job needs it: the allowed-tools default grants no `Bash(git ...)`
-          # entry, and `gh` authenticates from GH_TOKEN, never from .git/config.
+          # entry, and `gh` authenticates from GH_TOKEN, never from git's config.
           persist-credentials: false
 
       - name: Code review
@@ -962,13 +958,15 @@ jobs:
         id: guard-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: refokus-agency/platform
-          ref: ${{ inputs.platform-ref }}
+          # The commit the caller's `uses:` resolved to, the same commit as this YAML.
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .platform
           sparse-checkout: .github/scripts
           # Same reason as the head checkout above, and it matters more here: the very next step
-          # executes a file out of this checkout, so persisting the token would leave it in
-          # `.platform/.git/config` alongside the script that runs. Nothing pushes from here.
+          # executes a file out of this checkout, so persisting the token would leave it in a
+          # $RUNNER_TEMP file that `.platform/.git/config` points to, readable by the script that
+          # runs. Nothing pushes from here.
           persist-credentials: false
 
       - name: Verify review outcome

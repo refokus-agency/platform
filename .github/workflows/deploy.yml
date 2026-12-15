@@ -35,10 +35,12 @@ on:
         type: string
         default: 'latest'
       platform-ref:
-        description: Ref of the platform repo to checkout for composite actions.
+        description: |
+          Deprecated and ignored: platform is checked out at the commit your `uses:` line
+          resolved to. Passing it logs a warning. Remove the input; v3 drops it.
         required: false
         type: string
-        default: main
+        default: ''
       transferred:
         description: |
           Set to true when this repo has been handed off to a client's Vercel team. The deploy
@@ -94,6 +96,12 @@ jobs:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
     steps:
+      # Before the transferred skip: a transferred repo that passes platform-ref is told too.
+      - name: Warn that platform-ref is ignored
+        if: inputs.platform-ref != ''
+        run: |
+          echo "::warning::platform-ref is ignored: platform is checked out at the commit your uses: line resolved to. Remove the input; v3 drops it."
+
       - name: Transferred repo — skip deploy
         if: ${{ inputs.transferred }}
         run: |
@@ -120,9 +128,13 @@ jobs:
         if: ${{ !inputs.transferred }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: refokus-agency/platform
-          ref: ${{ inputs.platform-ref }}
+          # The commit the caller's `uses:` resolved to: the composite action and
+          # github-deployment.cjs come from the same commit as this YAML. In a reusable,
+          # job.workflow_* describe the reusable, not the caller.
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .platform
+          persist-credentials: false
 
       - name: Start GitHub deployment
         id: gh-deployment
@@ -137,17 +149,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         with:
           script: |
-            let start;
-            try {
-              ({ start } = require('./.platform/.github/scripts/github-deployment.cjs'));
-            } catch (error) {
-              // `platform-ref` points at a ref older than this script. Same
-              // rule as onApiError(): preview fails, stage/production warn.
-              const message = `Could not load github-deployment.cjs from platform-ref: ${error.message}`;
-              if (process.env.ENVIRONMENT === 'preview') core.setFailed(message);
-              else core.warning(message);
-              return;
-            }
+            const { start } = require('./.platform/.github/scripts/github-deployment.cjs');
             await start({ github, context, core });
 
       - name: Configure npm for GitHub Packages
