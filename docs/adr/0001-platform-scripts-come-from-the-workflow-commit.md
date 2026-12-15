@@ -11,7 +11,13 @@ superseded_by:
 
 ## Context
 
-Every reusable that needs platform's own files (the `setup` composite action, the scripts, the Vercel CLI lockfile) checks platform out again into `.platform/`, at the `platform-ref` input, which defaulted to `main`: inside a reusable the `github` context describes the caller, so the reusable could not tell which ref of itself was running. A caller at `uses: ...@v2.3.0` therefore ran the v2.3.0 YAML with `main`'s scripts, and a script bug merged to `main` reached every caller without a release. GitHub now exposes `job.workflow_repository` and `job.workflow_sha`, which in a reusable name the commit the caller's `uses:` resolved to. Using them was proposed in [#60](https://github.com/refokus-agency/platform/issues/60#issuecomment-5667718880), and a spike confirmed they name that commit for `@tag`, `@sha`, `@branch` and local-path callers ([spike results](https://github.com/refokus-agency/platform/issues/162#issuecomment-7563810067)).
+A reusable workflow in platform runs two sets of files: its own YAML, and the platform files it checks out into `.platform/` at run time (the `setup` composite action, the scripts and the Vercel CLI lockfile).
+
+The caller picks the version of the YAML with `uses: ...@v2.3.0`. The `.platform/` checkout did not follow it: it used the `platform-ref` input, which defaulted to `main`. The reusable could not default to its own version, because inside a reusable the `github` context describes the caller, not the reusable.
+
+So a caller pinned to `@v2.3.0` ran the v2.3.0 YAML with `main`'s scripts, and a script bug merged to `main` reached every caller without a release.
+
+GitHub now exposes `job.workflow_repository` and `job.workflow_sha`. Inside a reusable, they name the repository and the commit that the caller's `uses:` resolved to. Using them was proposed in [#60](https://github.com/refokus-agency/platform/issues/60#issuecomment-5667718880), and a spike confirmed they name that commit for `@tag`, `@sha`, `@branch` and local-path callers ([spike results](https://github.com/refokus-agency/platform/issues/162#issuecomment-7563810067)).
 
 ## Considered Options
 
