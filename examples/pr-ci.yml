@@ -30,4 +30,8 @@ concurrency:
 jobs:
   ci:
     uses: refokus-agency/platform/.github/workflows/ci.yml@v2 # x-release-please-major
+    # Optional, if the test script produces Jest or Vitest JSON:
+    # with:
+    #   test-report: results.json
+    #   test-summary-comment: true  # trusted PRs only, requires pull-requests: write
     secrets: inherit

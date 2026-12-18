@@ -45,6 +45,16 @@ on:
         required: false
         type: boolean
         default: true
+      test-report:
+        description: Optional workspace-relative Jest or Vitest JSON report for the job summary.
+        required: false
+        type: string
+        default: ''
+      test-summary-comment:
+        description: Update one PR comment when test-report is set and the caller permits it.
+        required: false
+        type: boolean
+        default: false
       run-build:
         description: Run the build script if present.
         required: false
@@ -148,9 +158,18 @@ jobs:
         shell: bash
 
       - name: Test
+        id: tests
         if: inputs.run-test && steps.scripts.outputs.test == 'true'
         run: ${{ steps.setup.outputs.pm }} run test
         shell: bash
+
+      - name: Summarize test results
+        if: always() && inputs.test-report != '' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure')
+        continue-on-error: true
+        uses: Mattbusel/throng/actions/test-summary@c9cde379215d7ac71ae6b5fcb8a89599b0550696
+        with:
+          report: ${{ inputs.test-report }}
+          comment: ${{ inputs.test-summary-comment }}
 
       - name: Build
         if: inputs.run-build && steps.scripts.outputs.build == 'true'

@@ -95,6 +95,12 @@ The examples work out of the box. Tweak only if you need to:
 
   The name signals the risk — enabling this re-opens a path for compromised dependencies to exfiltrate secrets. See [dependabot.md](dependabot.md) for details.
 
+### Optional test summary
+
+Have your test script emit a Jest or Vitest JSON report (for example, `vitest run --reporter=default --reporter=json --outputFile=results.json`). Set `test-report: results.json` under the CI caller’s `with`. The pinned Throng action reads the report locally, writes totals, duration and up to eight failures to the job summary, and leaves the test exit status intact. Limit reports to 16 MiB. Omit the input to skip the step.
+
+For trusted same-repository PRs you can also set `test-summary-comment: true` and grant the caller `pull-requests: write`. One comment updates on reruns. Keep secrets out of test output. Forks, Dependabot, non-PR events and read-only callers retain the job summary. Avoid granting write access to untrusted tests.
+
 ## 4. Verify secrets
 
 Your repo needs these secrets available (via org inheritance or repo-level):
