@@ -36,6 +36,10 @@ These are load-bearing decisions. Don't undo them without reading the rationale 
 - **CI steps auto-skip when the caller lacks the script.** `ci.yml` probes `package.json` for `lint`/`typecheck`/`test`/`build` and skips missing ones. A library with only `test` and a site with the full kit use the same reusable unchanged.
 - **Dependabot PRs run normally — no manual rerun.** CI uses `GITHUB_TOKEN` and the platform reusables are public, so the CI path needs no custom secrets. The only special-casing: the Vercel preview deploy can't see `VERCEL_TOKEN` on Dependabot runs, so `pr-preview.yml` skips that job with `if: github.actor != 'dependabot[bot]'` (CI still passes, the deploy shows as skipped). Keep that actor guard. Full rationale in `docs/dependabot.md`. (The `workflow_dispatch:` triggers in the `main-*` / `production-deploy` examples are an unrelated manual re-run escape hatch, not part of the Dependabot flow.)
 
+## Public repository
+
+This repo is public; nothing private goes into it. Most `refokus-agency` repositories are private and many are named after clients. Never write a private repository name, a client name or domain, a reference to a private issue or pull request, or a link to a private repository's runs into a file, commit message, branch or tag name, issue or pull request title or body, release note, review or comment here. Use generic wording instead — "an internal test repository", "a client project", "a private caller", `<site>-stage.webflow.io` — and put evidence that needs the real names in a private tracking issue.
+
 ## Common edits and where they go
 
 - **Bug in a reusable's behavior** → edit the `.yml` under `.github/workflows/` or `.github/actions/setup/action.yml`. Update the matching example in `examples/` if the contract changed.
